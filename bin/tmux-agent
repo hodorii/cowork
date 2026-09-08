@@ -1,0 +1,378 @@
+#!/usr/bin/env bash
+# tmux-agent — tmux 팬에서 도는 코딩 에이전트를 제어한다.
+#
+# 상태는 hooks/tmux-agent-state.sh 가 팬 옵션에 기록하고,
+# 전이는 tmux 내장 신호 채널(wait-for)로 알린다. 이 스크립트는 그것을
+# 읽고 tmux 명령으로 팬을 조작하는 얇은 껍데기다. 상주 프로세스 없음.
+#
+# 대부분의 명령은 JSON 을 낸다. 식별자는 응답에서 읽어라.
+
+set -uo pipefail
+
+readonly STATE_IDLE=idle
+readonly STATE_DONE=done
+readonly STATE_WORKING=working
+readonly STATE_WAITING=waiting
+readonly DEFAULT_TIMEOUT_SECONDS=120
+readonly PROMPT_START_TIMEOUT_SECONDS=5
+readonly SCREEN_STABLE_ROUNDS=3
+
+die() { printf '{"error":%s}\n' "$(json_string "$1")" >&2; exit "${2:-1}"; }
+
+json_string() {
+    printf '%s' "$1" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))'
+}
+
+require_tmux() {
+    [ -n "${TMUX:-}" ] || die "tmux 밖에서는 쓸 수 없다"
+    command -v tmux >/dev/null 2>&1 || die "tmux 를 찾을 수 없다"
+}
+
+pane_option() { tmux show-options -pqv -t "$1" "$2" 2>/dev/null; }
+
+# tmux wait-for 는 엣지가 아니라 래치다. 대기자 없이 보낸 신호는 저장됐다가
+# 다음 대기자에게 즉시 전달된다. 그래서 기다리기 전에 묵은 신호를 비워야
+# "이미 일어난 일" 을 새 전이로 착각하지 않는다.
+drain_channel() {
+    while timeout 0.05 tmux wait-for "$1" 2>/dev/null; do :; done
+    return 0
+}
+
+pane_state() {
+    local state
+    state="$(pane_option "$1" @agent_status)"
+    printf '%s' "${state:-unknown}"
+}
+
+# 대상 해석: %N(팬 ID) · --current · 살아있는 에이전트 이름
+resolve_pane() {
+    local target="$1"
+    case "$target" in
+        --current|current) printf '%s' "${TMUX_PANE:?TMUX_PANE 이 없다}"; return 0 ;;
+        %*) tmux display-message -p -t "$target" '#{pane_id}' 2>/dev/null && return 0
+            die "그런 팬이 없다: $target" ;;
+    esac
+    local matches
+    matches="$(tmux list-panes -a -F '#{pane_id} #{@agent_label}' 2>/dev/null |
+               awk -v n="$target" '$2==n {print $1}')"
+    case "$(printf '%s' "$matches" | grep -c .)" in
+        0) die "그런 이름의 에이전트가 없다: $target" ;;
+        1) printf '%s' "$matches" ;;
+        *) die "이름이 중복이다: $target ($(printf '%s' "$matches" | tr '\n' ' '))" ;;
+    esac
+}
+
+pane_json() {
+    local pane="$1"
+    tmux display-message -p -t "$pane" -F \
+'{"pane_id":"#{pane_id}","window_id":"#{window_id}","session":"#{session_name}",'\
+'"agent":"#{@agent_name}","label":"#{@agent_label}","state":"#{@agent_status}",'\
+'"pid":"#{@agent_pid}","session_id":"#{@agent_session_id}",'\
+'"transcript":"#{@agent_transcript}","updated_at":"#{@agent_updated_at}",'\
+'"title":"#{pane_title}","cwd":"#{pane_current_path}","command":"#{pane_current_command}",'\
+'"width":#{pane_width},"height":#{pane_height},"active":#{pane_active}}'
+}
+
+cmd_list() {
+    printf '{"agents":['
+    local first=1
+    while read -r pane; do
+        [ -n "$(pane_option "$pane" @agent_name)" ] || continue
+        [ "$first" = 1 ] || printf ','
+        first=0
+        pane_json "$pane" | tr -d '\n'
+    done < <(tmux list-panes -a -F '#{pane_id}')
+    printf ']}\n'
+}
+
+cmd_get() { pane_json "$(resolve_pane "${1:?대상이 필요하다}")"; }
+
+cmd_current() { pane_json "${TMUX_PANE:?TMUX_PANE 이 없다}"; }
+
+cmd_rename() {
+    local pane name
+    pane="$(resolve_pane "${1:?대상이 필요하다}")"; name="${2:?이름이 필요하다}"
+    printf '%s' "$name" | grep -qE '^[a-z][a-z0-9_-]{0,31}$' \
+        || die "이름은 [a-z][a-z0-9_-]{0,31} 여야 한다: $name"
+    local existing
+    existing="$(tmux list-panes -a -F '#{pane_id} #{@agent_label}' |
+                awk -v n="$name" -v p="$pane" '$2==n && $1!=p {print $1}')"
+    [ -z "$existing" ] || die "이미 쓰는 이름이다: $name ($existing)"
+    tmux set-option -p -t "$pane" @agent_label "$name"
+    pane_json "$pane"
+}
+
+# 상태 전이 대기. 이미 목표 상태면 즉시 반환한다(놓침 방지).
+cmd_wait() {
+    local target="${1:?대상이 필요하다}"; shift
+    local until_state=settled timeout="$DEFAULT_TIMEOUT_SECONDS"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --until) until_state="${2:?}"; shift 2 ;;
+            --timeout) timeout="${2:?}"; shift 2 ;;
+            *) die "모르는 옵션: $1" ;;
+        esac
+    done
+    local pane current
+    pane="$(resolve_pane "$target")"
+    current="$(pane_state "$pane")"
+    state_satisfies() {
+        [ "$1" = "$until_state" ] && return 0
+        [ "$until_state" = settled ] && {
+            [ "$1" = "$STATE_IDLE" ] || [ "$1" = "$STATE_DONE" ] || [ "$1" = "$STATE_WAITING" ]
+        }
+    }
+    if state_satisfies "$current"; then
+        printf '{"pane_id":"%s","state":"%s","waited":false}\n' "$pane" "$current"
+        return 0
+    fi
+    drain_channel "agent:${pane}:${until_state}"
+    current="$(pane_state "$pane")"
+    if state_satisfies "$current"; then
+        printf '{"pane_id":"%s","state":"%s","waited":false}\n' "$pane" "$current"
+        return 0
+    fi
+    if timeout "$timeout" tmux wait-for "agent:${pane}:${until_state}" 2>/dev/null; then
+        printf '{"pane_id":"%s","state":"%s","waited":true}\n' "$pane" "$(pane_state "$pane")"
+    else
+        printf '{"pane_id":"%s","state":"%s","waited":true,"error":"timeout"}\n' \
+            "$pane" "$(pane_state "$pane")"
+        return 1
+    fi
+}
+
+# 텍스트를 보내고 개행을 따로 준다.
+# send-keys 를 -l 없이 쓰면 문장이 키 이름으로 해석돼 조용히 사라진다.
+cmd_prompt() {
+    local target="${1:?대상이 필요하다}" text="${2:?보낼 내용이 필요하다}"; shift 2
+    local do_wait=0 timeout="$DEFAULT_TIMEOUT_SECONDS"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --wait) do_wait=1; shift ;;
+            --timeout) timeout="${2:?}"; shift 2 ;;
+            *) die "모르는 옵션: $1" ;;
+        esac
+    done
+    local pane state
+    pane="$(resolve_pane "$target")"
+    state="$(pane_state "$pane")"
+    [ "$state" != "$STATE_WAITING" ] || die "승인 대기 중이라 입력을 보내지 않는다 (agent_blocked)" 3
+    local before_updated_at; before_updated_at="$(pane_option "$pane" @agent_updated_at)"
+    if [ "$do_wait" = 1 ]; then
+        drain_channel "agent:${pane}:${STATE_WORKING}"
+        drain_channel "agent:${pane}:settled"
+    fi
+    tmux send-keys -t "$pane" -l "$text"
+    tmux send-keys -t "$pane" Enter
+    if [ "$do_wait" != 1 ]; then
+        printf '{"pane_id":"%s","sent":true,"state":"%s"}\n' "$pane" "$state"
+        return 0
+    fi
+    # 턴이 실제로 시작됐는지 먼저 본다. 슬래시 명령처럼 상태 전이를 만들지
+    # 않는 입력은 여기서 걸러야 "보냈는데 아무 일도 없었다" 를 구분할 수 있다.
+    if ! timeout "$PROMPT_START_TIMEOUT_SECONDS" tmux wait-for "agent:${pane}:working" 2>/dev/null; then
+        # working 을 놓쳤을 수 있다(턴이 아주 짧은 경우). 기록이 갱신됐으면 진행된 것으로 본다.
+        if [ "$(pane_option "$pane" @agent_updated_at)" = "$before_updated_at" ]; then
+            printf '{"pane_id":"%s","sent":true,"state":"%s","error":"agent_prompt_stalled"}\n' \
+                "$pane" "$(pane_state "$pane")"
+            return 4
+        fi
+    fi
+    cmd_wait "$pane" --until settled --timeout "$timeout"
+}
+
+cmd_send_keys() {
+    local pane; pane="$(resolve_pane "${1:?대상이 필요하다}")"; shift
+    [ $# -gt 0 ] || die "보낼 키가 필요하다"
+    tmux send-keys -t "$pane" "$@" || die "키 전송 실패: $*"
+    printf '{"pane_id":"%s","keys":"%s"}\n' "$pane" "$*"
+}
+
+# claude 는 alt-screen 이라 스크롤백에 남지 않는다. 긴 응답은
+# transcript 로 읽어라 — pane_json 의 transcript 필드가 경로다.
+cmd_read() {
+    local target="${1:?대상이 필요하다}"; shift
+    local lines=100 join=-J
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --lines) lines="${2:?}"; shift 2 ;;
+            --source) case "$2" in
+                          visible) join=""; lines=0 ;;
+                          recent) join="" ;;
+                          recent-unwrapped) join=-J ;;
+                          *) die "모르는 source: $2" ;;
+                      esac; shift 2 ;;
+            *) die "모르는 옵션: $1" ;;
+        esac
+    done
+    local pane; pane="$(resolve_pane "$target")"
+    # shellcheck disable=SC2086
+    tmux capture-pane -p -t "$pane" $join -S "-$lines"
+}
+
+cmd_split() {
+    local target="${TMUX_PANE:-}" direction=right cwd="$PWD" focus="-d"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --target) target="$2"; shift 2 ;;
+            --current) target="${TMUX_PANE:?}"; shift ;;
+            --direction) direction="${2:?}"; shift 2 ;;
+            --cwd) cwd="${2:?}"; shift 2 ;;
+            --focus) focus=""; shift ;;
+            --no-focus) focus="-d"; shift ;;
+            *) die "모르는 옵션: $1" ;;
+        esac
+    done
+    [ -n "$target" ] || die "대상 팬이 없다"
+    local axis
+    case "$direction" in
+        right) axis=-h ;;
+        down) axis=-v ;;
+        *) die "방향은 right 또는 down 이다: $direction" ;;
+    esac
+    local new_pane
+    new_pane="$(tmux split-window "$axis" $focus -c "$cwd" -t "$(resolve_pane "$target")" -P -F '#{pane_id}')" \
+        || die "분할 실패"
+    pane_json "$new_pane"
+}
+
+cmd_run() {
+    local pane; pane="$(resolve_pane "${1:?대상이 필요하다}")"; shift
+    [ $# -gt 0 ] || die "실행할 명령이 필요하다"
+    tmux send-keys -t "$pane" -l "$*"
+    tmux send-keys -t "$pane" Enter
+    printf '{"pane_id":"%s","ran":%s}\n' "$pane" "$(json_string "$*")"
+}
+
+# 팬 출력에서 문자열이 나타날 때까지 기다린다. 이미 있으면 즉시 맞는다.
+cmd_wait_output() {
+    local target="${1:?대상이 필요하다}"; shift
+    local match="" timeout="$DEFAULT_TIMEOUT_SECONDS" interval=0.3
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --match) match="${2:?}"; shift 2 ;;
+            --timeout) timeout="${2:?}"; shift 2 ;;
+            *) die "모르는 옵션: $1" ;;
+        esac
+    done
+    [ -n "$match" ] || die "--match 가 필요하다"
+    local pane deadline
+    pane="$(resolve_pane "$target")"
+    deadline=$(( $(date +%s) + timeout ))
+    while :; do
+        if tmux capture-pane -p -t "$pane" -J -S -500 2>/dev/null | grep -qF -- "$match"; then
+            printf '{"pane_id":"%s","matched":true}\n' "$pane"; return 0
+        fi
+        [ "$(date +%s)" -lt "$deadline" ] || break
+        sleep "$interval"
+    done
+    printf '{"pane_id":"%s","matched":false,"error":"timeout"}\n' "$pane"; return 1
+}
+
+cmd_layout() {
+    local pane="${TMUX_PANE:-}"
+    [ $# -eq 0 ] || { [ "$1" = --pane ] && pane="$2"; }
+    pane="$(resolve_pane "${pane:?}")"
+    tmux display-message -p -t "$pane" -F \
+'{"pane_id":"#{pane_id}","width":#{pane_width},"height":#{pane_height},'\
+'"suggest":"#{?#{>:#{pane_width},160},right,down}"}'
+}
+
+cmd_title() {
+    local pane; pane="$(resolve_pane "${1:?대상이 필요하다}")"
+    tmux select-pane -t "$pane" -T "${2:?제목이 필요하다}"
+    pane_json "$pane"
+}
+
+# 셸 프롬프트에 있는 팬에서 에이전트를 띄우고 준비될 때까지 기다린다.
+cmd_start() {
+    local name="${1:?이름이 필요하다}"; shift
+    local kind=claude pane="" timeout=60
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --kind) kind="${2:?}"; shift 2 ;;
+            --pane) pane="${2:?}"; shift 2 ;;
+            --timeout) timeout="${2:?}"; shift 2 ;;
+            --) shift; break ;;
+            *) die "모르는 옵션: $1" ;;
+        esac
+    done
+    [ -n "$pane" ] || die "--pane 이 필요하다. 먼저 split 으로 팬을 만들어라"
+    pane="$(resolve_pane "$pane")"
+    command -v "$kind" >/dev/null 2>&1 || die "그런 에이전트가 없다: $kind"
+    [ -z "$(pane_option "$pane" @agent_status)" ] || die "이미 에이전트가 있는 팬이다: $pane"
+    tmux send-keys -t "$pane" -l "$kind $*"
+    tmux send-keys -t "$pane" Enter
+    local deadline; deadline=$(( $(date +%s) + timeout ))
+    while [ -z "$(pane_option "$pane" @agent_status)" ]; do
+        [ "$(date +%s)" -lt "$deadline" ] || {
+            printf '{"pane_id":"%s","started":false,"error":"agent_not_ready"}\n' "$pane"; return 1; }
+        sleep 0.3
+    done
+    # 상태 훅은 TUI 가 입력을 받기 전에 발생한다. 화면이 멎어야 진짜 준비된 것이다.
+    wait_screen_settles "$pane" "$deadline" || {
+        printf '{"pane_id":"%s","started":false,"error":"agent_not_ready"}\n' "$pane"; return 1; }
+    tmux set-option -p -t "$pane" @agent_label "$name"
+    pane_json "$pane"
+}
+
+# 화면 스냅샷이 연속으로 같으면 렌더링이 끝난 것으로 본다.
+wait_screen_settles() {
+    local pane="$1" deadline="$2" previous="" current="" stable=0
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+        current="$(tmux capture-pane -p -t "$pane" 2>/dev/null | cksum)"
+        if [ -n "$previous" ] && [ "$current" = "$previous" ]; then
+            stable=$(( stable + 1 ))
+            [ "$stable" -lt "$SCREEN_STABLE_ROUNDS" ] || return 0
+        else
+            stable=0
+        fi
+        previous="$current"
+        sleep 0.4
+    done
+    return 1
+}
+
+usage() {
+    cat <<'USAGE'
+tmux-agent — tmux 팬의 코딩 에이전트 제어
+
+  list                                    살아있는 에이전트를 JSON 으로
+  get <대상>                              에이전트 하나의 상태
+  current                                 이 팬 자신
+  rename <대상> <이름>                     역할 이름 부여 ([a-z][a-z0-9_-]{0,31})
+  wait <대상> [--until 상태] [--timeout 초] 상태 전이 대기 (기본 settled)
+  prompt <대상> <텍스트> [--wait]          지시 전송 (waiting 이면 거부)
+  send-keys <대상> <키>...                 원시 키 전송
+  read <대상> [--lines N] [--source ...]   화면 읽기
+  split [--current] [--direction right|down] [--cwd 경로] [--no-focus]
+  run <팬> <명령>                          팬에서 명령 실행
+  wait-output <팬> --match 문자열           출력 대기
+  layout [--pane 팬]                       크기와 분할 방향 제안
+  title <팬> <제목>                        팬 제목 설정
+  start <이름> --kind <종류> --pane <팬>    에이전트 기동 후 준비 대기
+
+대상: %N(팬 ID) · --current · 에이전트 이름
+상태: working · idle · done(완료·미확인) · waiting · settled(그 셋) · unknown
+USAGE
+}
+
+require_tmux
+case "${1:-}" in
+    list) shift; cmd_list "$@" ;;
+    get) shift; cmd_get "$@" ;;
+    current) shift; cmd_current "$@" ;;
+    rename) shift; cmd_rename "$@" ;;
+    wait) shift; cmd_wait "$@" ;;
+    prompt) shift; cmd_prompt "$@" ;;
+    send-keys) shift; cmd_send_keys "$@" ;;
+    read) shift; cmd_read "$@" ;;
+    split) shift; cmd_split "$@" ;;
+    run) shift; cmd_run "$@" ;;
+    wait-output) shift; cmd_wait_output "$@" ;;
+    layout) shift; cmd_layout "$@" ;;
+    title) shift; cmd_title "$@" ;;
+    start) shift; cmd_start "$@" ;;
+    ""|-h|--help|help) usage ;;
+    *) die "모르는 명령: $1 (tmux-agent --help)" 2 ;;
+esac

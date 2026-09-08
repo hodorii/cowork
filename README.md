@@ -7,8 +7,13 @@
 방지는 주지 않는다 — 그 자리를 인박스 규약과 worktree 격리로 메운다.
 
 ```
-guide/멀티에이전트-협업.md   규약의 정본
-skill/SKILL.md               에이전트가 로드하는 실행판 (Claude Code · opencode 스킬 형식)
+guide/멀티에이전트-협업.md          규약의 정본
+skill/SKILL.md                      에이전트가 로드하는 실행판
+bin/tmux-agent                      팬의 에이전트를 제어하는 CLI
+hooks/tmux-agent-state.sh           에이전트 상태를 팬 옵션에 기록하는 훅
+plugins/opencode/tmux-agent-state.js opencode 서버 플러그인
+tmux.conf.example                   상태 표시·포커스 훅 설정
+install.sh                          링크 하나 걸고 나머지 설정을 출력한다
 ```
 
 ## 무엇을 푸는가
@@ -69,18 +74,48 @@ PY
 
 ## 쓰려면
 
-스킬을 에이전트가 읽는 위치에 둔다.
-
 ```bash
 git clone https://github.com/hodorii/cowork.git
-mkdir -p <프로젝트>/.claude/skills/cowork
-cp cowork/skill/SKILL.md <프로젝트>/.claude/skills/cowork/
+cd cowork && ./install.sh
 ```
 
-가이드의 `<저장소루트>` 를 실제 경로로 바꾸고, 팀 규약에 맞게 인박스 경로와
-이름 접두(`probe-` · `spec-` · `impl-` · `review-` · `pm`)를 조정한다.
+`install.sh` 는 **설정 파일을 고치지 않는다.** `bin/tmux-agent` 를 `~/.local/bin` 에
+링크하고, 나머지는 clone 위치가 채워진 설정 조각을 출력한다 — 필요한 것만 골라 넣으면 된다.
 
-스킬 본문이 부르는 `tmux-agent` 는 별도 도구다. 이 저장소에는 규약과 스킬만 있다.
+필요한 것: `tmux` 3.3+ · `jq` · 상태를 보고할 에이전트(claude · opencode · agy).
+
+팀 규약에 맞게 인박스 경로와 이름 접두(`probe-` · `spec-` · `impl-` · `review-` · `pm`)를
+조정한다.
+
+## 동작 방식
+
+```
+에이전트 훅  ──▶  팬 옵션 @agent_status      ──▶  tmux 상태줄 아이콘
+                        │
+                        └─▶  tmux wait-for   ──▶  tmux-agent wait / prompt --wait
+```
+
+상주 프로세스가 없다. 이미 도는 tmux 서버가 상태 저장소이자 신호 채널이다.
+에이전트가 훅으로 직접 보고하므로 화면을 파싱해 추측하지 않는다.
+
+🔴 **`tmux wait-for` 는 엣지가 아니라 래치다.** 대기자 없이 보낸 신호는 저장됐다가 다음
+대기자에게 즉시 전달된다. 직접 쓸 때는 기다리기 전에 묵은 신호를 비워라 — `tmux-agent` 는
+이미 그렇게 한다.
+
+```bash
+while timeout 0.05 tmux wait-for <채널> 2>/dev/null; do :; done
+```
+
+## 에이전트별 지원 범위
+
+| | working | waiting | done · idle |
+|---|---|---|---|
+| claude | ✓ | ✓ | ✓ |
+| opencode | ✓ | ✓ | ✓ |
+| agy | ✓ | — | ✓ |
+
+`agy` 는 권한 요청 이벤트가 CLI 에 없어 `waiting` 을 낼 수 없다.
+`done`·`idle` 은 tmux 가 판정하므로 에이전트 종류와 무관하다.
 
 ## 라이선스
 

@@ -1,0 +1,23 @@
+# cowork — 에이전트 상태 표시. ~/.tmux.conf 에 붙여 넣는다.
+# COWORK_HOME 을 clone 위치로 바꿀 것.
+
+#   ▲ 권한 대기(waiting)  ● 작업 중(working)  ✓ 완료·미확인(done)  ○ 유휴(idle)
+#   표시 없음: 에이전트 없는 window
+set -g @agent_status_icon "#{?#{==:#{@agent_window_status},waiting},#[fg=red]▲#[default],#{?#{==:#{@agent_window_status},working},#[fg=green]●#[default],#{?#{==:#{@agent_window_status},done},#[fg=yellow#,bold]✓#[default],#[fg=colour244]○#[default]}}}"
+set -g window-status-format         "#{?#{@agent_window_status},#{E:@agent_status_icon} ,}#I:#W#{?window_flags,#{window_flags},}"
+set -g window-status-current-format "#{?#{@agent_window_status},#{E:@agent_status_icon} ,}#I:#W#{?window_flags,#{window_flags},}"
+
+# 상태 변화를 빨리 반영한다. 기본 15초는 너무 느리다.
+set -g status-interval 2
+
+# 사람이 팬을 보면 done(완료·미확인)을 idle 로 내린다.
+# 활성 팬을 다시 고를 때는 after-select-pane 이 발화하지 않으므로 넷을 건다.
+# 마우스 클릭도 내부적으로 select-pane 을 부르므로 함께 걸린다.
+set-hook -g after-select-pane      'run-shell "TMUX=#{socket_path},0,0 sh COWORK_HOME/hooks/tmux-agent-state.sh seen"'
+set-hook -g after-select-window    'run-shell "TMUX=#{socket_path},0,0 sh COWORK_HOME/hooks/tmux-agent-state.sh seen"'
+set-hook -g session-window-changed 'run-shell "TMUX=#{socket_path},0,0 sh COWORK_HOME/hooks/tmux-agent-state.sh seen"'
+set-hook -g client-attached        'run-shell "TMUX=#{socket_path},0,0 sh COWORK_HOME/hooks/tmux-agent-state.sh seen"'
+
+# 팬이 여러 개일 때 팬별 상태를 보려면 주석 해제
+# set -g pane-border-status top
+# set -g pane-border-format "#{?#{@agent_status},#{?#{==:#{@agent_status},waiting},▲,#{?#{==:#{@agent_status},working},●,#{?#{==:#{@agent_status},done},✓,○}}} ,}#{pane_index}: #{pane_current_command}"
