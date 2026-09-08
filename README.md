@@ -7,7 +7,8 @@
 방지는 주지 않는다 — 그 자리를 인박스 규약과 worktree 격리로 메운다.
 
 ```
-guide/멀티에이전트-협업.md          규약의 정본
+guide/멀티에이전트-협업.md          협업 규약의 정본
+guide/인박스-규약.md                에이전트 간 파일 교환 규약
 skill/SKILL.md                      에이전트가 로드하는 실행판
 bin/tmux-agent                      팬의 에이전트를 제어하는 CLI
 hooks/tmux-agent-state.sh           에이전트 상태를 팬 옵션에 기록하는 훅
@@ -54,20 +55,11 @@ herdr 과 tmux 를 모두 다룬다. 스킬이 실행 시 어디에 있는지 �
 않았으면 `done`, 보였으면 `idle` 이고, 사람이 포커스를 옮기면 내려간다. 배경으로
 돌린 일 중 **놓친 완료**를 드러내는 것이 목적이다.
 
-## transcript 로 결과 회수하기
+## 결과 회수
 
-claude 는 alt-screen 이라 긴 응답을 화면에서 되읽지 못한다. 대신 transcript 를 읽는다.
-
-```bash
-TRANSCRIPT=$(tmux-agent get <이름> | jq -r .transcript)
-python3 - "$TRANSCRIPT" <<'PY'
-import json, sys
-rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
-last = [r for r in rows if r.get("type") == "assistant"][-1]
-print("".join(b.get("text", "") for b in last["message"]["content"]
-                                if b.get("type") == "text"))
-PY
-```
+claude 는 alt-screen 이라 긴 응답을 화면에서 되읽지 못한다. 대신 **transcript** 를 읽는다 —
+`tmux-agent get <이름>` 의 `transcript` 필드가 응답 전문이 담긴 JSONL 경로다.
+추출 스니펫과 인박스 규약 전문은 `guide/인박스-규약.md` 에 있다.
 
 이 경로가 있으므로 결과 회수용으로 보고 파일을 요구할 필요가 없다 —
 **산출물 자체가 보고서일 때만** 요구한다.
@@ -84,8 +76,8 @@ cd cowork && ./install.sh
 
 필요한 것: `tmux` 3.3+ · `jq` · 상태를 보고할 에이전트(claude · opencode · agy).
 
-팀 규약에 맞게 인박스 경로와 이름 접두(`probe-` · `spec-` · `impl-` · `review-` · `pm`)를
-조정한다.
+팀 규약에 맞게 조정할 것 — 인박스 경로는 `guide/인박스-규약.md` 한 곳,
+이름 접두(`probe-` · `spec-` · `impl-` · `review-` · `pm`)는 협업 가이드 §2 에 있다.
 
 ## 동작 방식
 
