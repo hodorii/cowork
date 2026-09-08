@@ -92,7 +92,7 @@ tmux-agent rename <팬> <역할이름>
 # 3. 업무를 제목에 드러낸다
 tmux-agent title <팬> "<역할이름> · <한 줄 업무>"
 # 4. 지시서는 파일로, 프롬프트에는 경로와 요지만
-tmux-agent prompt <이름> "지시서대로 수행하라: ops/agent-bus/<이름>/inbox/<파일>.md — <요지 2~3줄>"
+tmux-agent prompt <이름> "지시서대로 수행하라: .agents/bus/<이름>/inbox/<파일>.md — <요지 2~3줄>"
 ```
 
 **`/clear` 는 상태 전이를 만들지 않는다.** `--wait` 를 붙이면 `agent_prompt_stalled` 가
@@ -165,7 +165,7 @@ TRANSCRIPT=$(tmux-agent get <이름> | jq -r .transcript)
 요구할 필요가 없다 — **산출물 자체가 보고서일 때만** 요구한다(조사·리뷰·비교분석, 여러
 에이전트가 이어받는 산출물, 나중에 근거로 꺼낼 것).
 
-지시는 항상 파일로 준다. `ops/agent-bus/<이름>/inbox/YYYYMMDD-HHMM-<주제>.md` 이고
+지시는 항상 파일로 준다. `.agents/bus/<이름>/inbox/YYYYMMDD-HHMM-<주제>.md` 이고
 **에이전트가 일하는 저장소** 기준 상대경로로 쓴다 — 어느 팬에서 떴는지가 기준이 아니다.
 규약 정본은 `guide/인박스-규약.md`.
 
