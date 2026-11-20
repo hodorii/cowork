@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# agent-events — agent-bus-watch 가 적은 사건을 읽은 자리부터 이어서 내보낸다.
+# 감시 도구(30분 만료)를 다시 걸어도 그 사이 사건을 잃지 않게 읽은 자리를 파일에 둔다.
+# usage: agent-events <읽는 이 이름> [--filter <정규식>]   (끝나지 않는다. 한 줄 = 사건 하나)
+set -uo pipefail
+STATE_DIR="${COWORK_STATE_DIR:-$HOME/.agents/cowork/state}"
+EVENTS="$STATE_DIR/events.log"
+reader="${1:?usage: agent-events <읽는 이 이름> [--filter <정규식>]}"
+filter='.'; [ "${2:-}" = "--filter" ] && filter="$3"
+OFFSET="$STATE_DIR/offset.$reader"
+touch "$EVENTS"; [ -f "$OFFSET" ] || wc -l < "$EVENTS" > "$OFFSET"
+while true; do
+  off="$(cat "$OFFSET")"; total="$(wc -l < "$EVENTS")"
+  if [ "$total" -gt "$off" ]; then
+    sed -n "$((off + 1)),${total}p" "$EVENTS" | grep -E --line-buffered "$filter" || true
+    echo "$total" > "$OFFSET"
+  fi
+  # 감시 프로세스가 죽으면 침묵이 성공으로 읽히므로 그 사실을 사건으로 낸다
+  pgrep -f 'bin/agent-bus-watch' >/dev/null || { echo "WATCHDOWN 감시 프로세스가 죽었다. 다시 띄워라"; sleep 300; }
+  sleep 5
+done
