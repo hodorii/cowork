@@ -1,21 +1,130 @@
 #!/usr/bin/env bash
-# agent-events — agent-bus-watch 가 적은 사건을 읽은 자리부터 이어서 내보낸다.
+# agent-events — agent-bus-watch 가 적은 사건(과 --merged 일 때 보고함 줄)을 읽은 자리부터 내보낸다.
 # 감시 도구(30분 만료)를 다시 걸어도 그 사이 사건을 잃지 않게 읽은 자리를 파일에 둔다.
-# usage: agent-events <읽는 이 이름> [--filter <정규식>]   (끝나지 않는다. 한 줄 = 사건 하나)
+# usage: agent-events <읽는 이 이름> [--filter <정규식>] [--merged] [--next] [--reports <폴더>:<폴더>...]
+#   기본      끝나지 않는다. 한 줄 = 사건 하나.
+#   --merged  보고함의 *-진행-한줄보고.md 새 줄도 함께 내고, 감시가 같은 줄로 만든 ATTN 은 한 번만 낸다.
+#             보고함 폴더는 --reports, 없으면 COWORK_REPORT_DIRS, 없으면 pm 보고함 4곳.
+#   --next    새 사건이 생기면 그때까지 쌓인 것을 모두 내고 끝난다. 시간 제한이 없다.
 set -uo pipefail
 STATE_DIR="${COWORK_STATE_DIR:-$HOME/.agents/cowork/state}"
 EVENTS="$STATE_DIR/events.log"
-reader="${1:?usage: agent-events <읽는 이 이름> [--filter <정규식>]}"
-filter='.'; [ "${2:-}" = "--filter" ] && filter="$3"
+POLL_SEC="${COWORK_POLL_SEC:-5}"
+WATCH_PATTERN="${COWORK_WATCH_PATTERN:-bin/agent-bus-watch}"
+DEFAULT_REPORT_DIRS="$HOME/w/ops/agent-bus/pm/inbox:$HOME/w-adv/ops/agent-bus/pm/inbox:$HOME/archgenworks-platform/ops/agent-bus/pm/inbox:$HOME/tools/agent-bus/pm/inbox"
+SEEN_KEEP=1000
+KEY_CHARS=260
+
+reader="${1:?usage: agent-events <읽는 이 이름> [--filter <정규식>] [--merged] [--next] [--reports <폴더>:...]}"; shift
+filter='.'; is_merged=0; is_next=0; report_dirs="${COWORK_REPORT_DIRS:-$DEFAULT_REPORT_DIRS}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --filter) filter="$2"; shift 2 ;;
+    --merged) is_merged=1; shift ;;
+    --next) is_next=1; shift ;;
+    --reports) report_dirs="$2"; shift 2 ;;
+    *) echo "모르는 인자: $1" >&2; exit 2 ;;
+  esac
+done
+
 OFFSET="$STATE_DIR/offset.$reader"
-touch "$EVENTS"; [ -f "$OFFSET" ] || wc -l < "$EVENTS" > "$OFFSET"
-while true; do
-  off="$(cat "$OFFSET")"; total="$(wc -l < "$EVENTS")"
-  if [ "$total" -gt "$off" ]; then
-    sed -n "$((off + 1)),${total}p" "$EVENTS" | grep -E --line-buffered "$filter" || true
-    echo "$total" > "$OFFSET"
+RCURSOR="$STATE_DIR/rcursor.$reader"
+SEEN="$STATE_DIR/seen.$reader"
+mkdir -p "$STATE_DIR"; touch "$EVENTS"
+[ -f "$OFFSET" ] || wc -l < "$EVENTS" > "$OFFSET"
+
+report_files() {
+  local d f; local IFS=:
+  for d in $report_dirs; do for f in "$d"/*-진행-한줄보고.md; do [ -f "$f" ] && echo "$f"; done; done
+}
+project_of() { sed -E 's#^.*/([^/]+)/(ops/)?agent-bus/.*#\1#' <<< "$1"; }
+key_of() { local s="$1"; printf '%s' "${s:0:KEY_CHARS}" | md5sum | cut -c1-16; }
+
+declare -A RCUR
+if [ "$is_merged" = 1 ]; then
+  if [ -f "$RCURSOR" ]; then
+    while IFS=$'\t' read -r p n; do [ -n "$p" ] && RCUR[$p]="$n"; done < "$RCURSOR"
+  else
+    while IFS= read -r f; do RCUR[$f]="$(wc -l < "$f")"; done < <(report_files)
   fi
+  touch "$SEEN"
+fi
+
+save_report_cursor() {
+  local p; : > "$RCURSOR.tmp"
+  for p in "${!RCUR[@]}"; do printf '%s\t%s\n' "$p" "${RCUR[$p]}" >> "$RCURSOR.tmp"; done
+  mv "$RCURSOR.tmp" "$RCURSOR"
+}
+
+# 보고함 줄과 사건을 모아 PENDING 에 담는다(중복 제거용 키는 PEND_KEY 에 나란히). 읽은 자리는 내보낸 뒤에 확정한다.
+PENDING=(); PEND_KEY=()
+gather() {
+  PENDING=(); PEND_KEY=(); local off total line f n c body
+  off="$(cat "$OFFSET")"; total="$(wc -l < "$EVENTS")"
+  [ "$total" -lt "$off" ] && off=0
+  NEW_OFFSET="$total"
+  declare -gA NEW_RCUR=()
+  if [ "$is_merged" = 1 ]; then
+    while IFS= read -r f; do
+      n="$(wc -l < "$f")"; c="${RCUR[$f]:-0}"; [ "$n" -lt "$c" ] && c=0
+      NEW_RCUR[$f]="$n"
+      [ "$n" -gt "$c" ] || continue
+      while IFS= read -r line; do
+        PENDING+=("$(date '+%m-%d %H:%M:%S') 보고[$(project_of "$f")] ${line:0:260}")
+        PEND_KEY+=("$(key_of "$line")")
+      done < <(sed -n "$((c + 1)),${n}p" "$f")
+    done < <(report_files)
+  fi
+  if [ "$total" -gt "$off" ]; then
+    while IFS= read -r line; do
+      PENDING+=("$line")
+      if [ "$is_merged" = 1 ] && [[ "$line" =~ ^[0-9-]+\ [0-9:]+\ ATTN\[[^]]*\]\ (.*)$ ]]; then
+        body="${BASH_REMATCH[1]}"; PEND_KEY+=("$(key_of "$body")")
+      else PEND_KEY+=(""); fi
+    done < <(sed -n "$((off + 1)),${total}p" "$EVENTS")
+  fi
+}
+
+commit() {
+  echo "$NEW_OFFSET" > "$OFFSET"
+  if [ "$is_merged" = 1 ]; then
+    local p; for p in "${!NEW_RCUR[@]}"; do RCUR[$p]="${NEW_RCUR[$p]}"; done
+    save_report_cursor
+    if [ "${#SHOWN_KEYS[@]}" -gt 0 ]; then
+      printf '%s\n' "${SHOWN_KEYS[@]}" >> "$SEEN"
+      tail -n "$SEEN_KEEP" "$SEEN" > "$SEEN.tmp" && mv "$SEEN.tmp" "$SEEN"
+    fi
+  fi
+}
+
+# 필터를 먼저 건 뒤 중복을 제거한다. 필터에 걸러진 줄은 키를 남기지 않아 같은 보고의 다른 형태가 살아남는다.
+emit_pending() {
+  SHOWN_KEYS=(); local i shown_any=1 key
+  declare -A batch=()
+  for i in "${!PENDING[@]}"; do
+    grep -qE "$filter" <<< "${PENDING[$i]}" || continue
+    key="${PEND_KEY[$i]}"
+    if [ -n "$key" ]; then
+      if grep -qx "$key" "$SEEN" || [ -n "${batch[$key]:-}" ]; then continue; fi
+      batch[$key]=1; SHOWN_KEYS+=("$key")
+    fi
+    printf '%s\n' "${PENDING[$i]}"; shown_any=0
+  done
+  commit
+  return "$shown_any"
+}
+
+exec 9> "$STATE_DIR/lock.$reader"
+while true; do
+  flock 9
+  gather
+  if emit_pending && [ "$is_next" = 1 ]; then exit 0; fi
+  flock -u 9
   # 감시 프로세스가 죽으면 침묵이 성공으로 읽히므로 그 사실을 사건으로 낸다
-  pgrep -f 'bin/agent-bus-watch' >/dev/null || { echo "WATCHDOWN 감시 프로세스가 죽었다. 다시 띄워라"; sleep 300; }
-  sleep 5
+  if ! pgrep -f "$WATCH_PATTERN" >/dev/null; then
+    echo "WATCHDOWN 감시 프로세스가 죽었다. 다시 띄워라"
+    [ "$is_next" = 1 ] && exit 0
+    sleep 300
+  fi
+  sleep "$POLL_SEC"
 done
