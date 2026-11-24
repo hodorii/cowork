@@ -17,11 +17,10 @@ readonly DEFAULT_TIMEOUT_SECONDS=120
 readonly PROMPT_START_TIMEOUT_SECONDS=5
 readonly SCREEN_STABLE_ROUNDS=3
 
-die() { printf '{"error":%s}\n' "$(json_string "$1")" >&2; exit "${2:-1}"; }
-
-json_string() {
-    printf '%s' "$1" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))'
-}
+# shellcheck source=../lib/common.sh
+COWORK_LIB="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/../lib"
+. "$COWORK_LIB/common.sh"
+. "$COWORK_LIB/role-name.sh"
 
 require_tmux() {
     [ -n "${TMUX:-}" ] || die "tmux 밖에서는 쓸 수 없다"
@@ -92,8 +91,7 @@ cmd_current() { pane_json "${TMUX_PANE:?TMUX_PANE 이 없다}"; }
 cmd_rename() {
     local pane name
     pane="$(resolve_pane "${1:?대상이 필요하다}")"; name="${2:?이름이 필요하다}"
-    printf '%s' "$name" | grep -qE '^[a-z][a-z0-9_-]{0,31}$' \
-        || die "이름은 [a-z][a-z0-9_-]{0,31} 여야 한다: $name"
+    validate_role_name "$name"
     local existing
     existing="$(tmux list-panes -a -F '#{pane_id} #{@agent_label}' |
                 awk -v n="$name" -v p="$pane" '$2==n && $1!=p {print $1}')"
@@ -155,6 +153,13 @@ cmd_prompt() {
     done
     local pane state
     pane="$(resolve_pane "$target")"
+    case "$target" in
+        --current|current) : ;;
+        *)
+            [ -n "$(pane_option "$pane" @agent_label)" ] \
+                || die "무명 팬이다 ($pane) — 먼저 'tmux-agent rename $pane <이름>' 으로 역할 이름을 부여하라 (cowork 체크리스트)" 5
+            ;;
+    esac
     state="$(pane_state "$pane")"
     [ "$state" != "$STATE_WAITING" ] || die "승인 대기 중이라 입력을 보내지 않는다 (agent_blocked)" 3
     local before_updated_at; before_updated_at="$(pane_option "$pane" @agent_updated_at)"
@@ -287,6 +292,7 @@ cmd_title() {
 # 셸 프롬프트에 있는 팬에서 에이전트를 띄우고 준비될 때까지 기다린다.
 cmd_start() {
     local name="${1:?이름이 필요하다}"; shift
+    validate_role_name "$name"
     local kind=claude pane="" timeout=60
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -340,7 +346,7 @@ tmux-agent — tmux 팬의 코딩 에이전트 제어
   list                                    살아있는 에이전트를 JSON 으로
   get <대상>                              에이전트 하나의 상태
   current                                 이 팬 자신
-  rename <대상> <이름>                     역할 이름 부여 ([a-z][a-z0-9_-]{0,31})
+  rename <대상> <이름>                     역할 이름 부여 (probe-/spec-/impl-/review-<주제> · pm · adversary)
   wait <대상> [--until 상태] [--timeout 초] 상태 전이 대기 (기본 settled)
   prompt <대상> <텍스트> [--wait]          지시 전송 (waiting 이면 거부)
   send-keys <대상> <키>...                 원시 키 전송
@@ -354,6 +360,8 @@ tmux-agent — tmux 팬의 코딩 에이전트 제어
 
 대상: %N(팬 ID) · --current · 에이전트 이름
 상태: working · idle · done(완료·미확인) · waiting · settled(그 셋) · unknown
+
+prompt 는 대상이 %N 이고 무명(rename 안 됨) 이면 거부한다 (exit 5, cowork 체크리스트 강제).
 USAGE
 }
 
