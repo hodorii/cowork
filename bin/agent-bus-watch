@@ -104,7 +104,7 @@ while true; do
   EV_SEEN="$evn"
   if [ -s "$LEDGER" ]; then
     while IFS=$'\t' read -r id ts owner target order artifact due state; do
-      [ "$state" = open ] || [ "$state" = late ] || continue
+      [ "$state" = open ] || continue
       : "${SIG_AT[$id]:=$ts}"
       target_re="(^|[^a-z0-9_-])${target}([^a-z0-9_-]|\$)"
       signaled=0
