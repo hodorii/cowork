@@ -172,7 +172,19 @@ fi
 # 세션 메타데이터는 세션당 한 번만 바뀐다. 매 턴 다시 쓸 이유가 없다.
 # 다만 훅 설치 전부터 돌던 세션이나 SessionStart 이벤트가 없는 에이전트(agy)는
 # 비어 있으므로, 그때는 아무 이벤트에서나 채운다.
+# 값은 훅 프로토콜의 stdin JSON(Claude Code·opencode 플러그인이 같은 모양으로 준다)에서
+# 읽는다. stdin 이 터미널이거나 비어 있으면(수동 실행) 빈 값으로 둔다 — set -u 에서
+# 미설정 변수로 스크립트가 죽지 않게 하기 위함이다.
 if [ "$ACTION" = "session" ] || [ -z "$(tmux show-options -pqv -t "$AGENT_PANE" @agent_name 2>/dev/null)" ]; then
+    hook_session_id=""
+    hook_transcript_path=""
+    if [ ! -t 0 ]; then
+        hook_stdin="$(cat 2>/dev/null)"
+        if [ -n "$hook_stdin" ]; then
+            hook_session_id="$(printf '%s' "$hook_stdin" | jq -r '.session_id // empty' 2>/dev/null)"
+            hook_transcript_path="$(printf '%s' "$hook_stdin" | jq -r '.transcript_path // empty' 2>/dev/null)"
+        fi
+    fi
     set_pane_option @agent_name "$AGENT_NAME"
     set_pane_option @agent_session_id "$hook_session_id"
     set_pane_option @agent_transcript "$hook_transcript_path"

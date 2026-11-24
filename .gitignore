@@ -1,0 +1,4 @@
+# 실행 상태와 이 장비 고유 파일은 저장소에 넣지 않는다
+state/
+bin/herdr-real
+bin/herdr-real.path

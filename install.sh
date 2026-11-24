@@ -39,11 +39,13 @@ cat <<SNIP
      PermissionRequest bash '$COWORK_HOME/hooks/tmux-agent-state.sh' waiting claude
      Stop              bash '$COWORK_HOME/hooks/tmux-agent-state.sh' idle    claude
 
-   [opencode]  플러그인을 자동 탐색 경로에 링크한다.
+   [opencode]  TUI 플러그인을 자동 탐색 경로에 링크한다.
+             (opencode 2.x 는 팬마다 TUI 프로세스가 하나이고 서버는 공유되므로
+              상태는 TUI 플러그인이 보고한다. 서버 플러그인은 팬을 구분할 수 없다.)
 
-     mkdir -p ~/.config/opencode/plugin
-     ln -sfn $COWORK_HOME/plugins/opencode/tmux-agent-state.js \\
-             ~/.config/opencode/plugin/tmux-agent-state.js
+     mkdir -p ~/.config/opencode/plugins/tmux-agent-state
+     ln -sfn $COWORK_HOME/plugins/opencode/tui.js \\
+             ~/.config/opencode/plugins/tmux-agent-state/tui.js
 
    [agy]  커스터마이즈 루트의 hooks.json 에 named hook 을 추가한다
           (Antigravity 는 ~/.gemini/config/hooks.json).

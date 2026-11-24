@@ -12,7 +12,7 @@ guide/인박스-규약.md                에이전트 간 파일 교환 규약
 skill/SKILL.md                      에이전트가 로드하는 실행판
 bin/tmux-agent                      팬의 에이전트를 제어하는 CLI
 hooks/tmux-agent-state.sh           에이전트 상태를 팬 옵션에 기록하는 훅
-plugins/opencode/tmux-agent-state.js opencode 서버 플러그인
+plugins/opencode/tui.js             opencode TUI 플러그인 (팬별 상태 보고)
 tmux.conf.example                   상태 표시·포커스 훅 설정
 install.sh                          링크 하나 걸고 나머지 설정을 출력한다
 ```

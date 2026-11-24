@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# agent-bus-watch — herdr 에는 푸시가 없어 상주 감시가 사건을 한 파일에 적는다.
+# 지시한 쪽은 그 파일을 agent-events 로 읽는다(감시 도구가 만료돼도 사건은 파일에 남는다).
+# usage: agent-bus-watch --lead <총괄 이름>=<보고함 폴더> [--lead ...] [--interval 초] [--stall-min 분(기본 20)]
+# 사건: BLOCKED(승인 대기·agent-report blocked) GONE(소멸) STALL(총괄이 새 보고를 안 읽음) ATTN(사람 결정·이상 표식 줄)
+#       TARGETSTALL 은 STALL 로 낸다: 할당 뒤 --stall-min 동안 그 대상의 한줄보고도 사건도 없음
+#       DONE(대장 산출물 도착) NOART(멈췄는데 산출물 없음) OVERDUE(기한 초과) UNACCEPTED(접수 안 됨)
+set -uo pipefail
+
+STATE_DIR="${COWORK_STATE_DIR:-$HOME/.agents/cowork/state}"
+LEDGER="$STATE_DIR/ledger.tsv"
+EVENTS="$STATE_DIR/events.log"
+INTERVAL=20
+STALL_SEC=180
+NOART_SEC=300
+STALL_TARGET_SEC="${COWORK_STALL_SEC:-1200}"
+ATTN_RE='사용자 결정|사용자 확인|사용자·pm|pm 보고|결정 필요|확인 필요|\[이상\]|실패|막힘|막혔|접수 안 됨'
+
+declare -A LEAD_DIR PRE_SEEN PREV_PANE
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --lead) LEAD_DIR["${2%%=*}"]="${2#*=}"; shift 2 ;;
+    --interval) INTERVAL="$2"; shift 2 ;;
+    --stall-min) STALL_TARGET_SEC=$(( $2 * 60 )); shift 2 ;;
+    *) echo "모르는 인자: $1" >&2; exit 2 ;;
+  esac
+done
+mkdir -p "$STATE_DIR"; touch "$LEDGER" "$EVENTS"
+
+emit() { printf '%s %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >> "$EVENTS"; }
+newest_report() { ls -t "$1"/*-진행-한줄보고.md 2>/dev/null | head -1; }
+lines_of() { [ -f "$1" ] && wc -l < "$1" || echo 0; }
+
+declare -A SIG_AT SIG_SEEN STALL_FIRED
+EV_SEEN=0; FIRST_PASS=1
+declare -A PREV_STATUS SEEN_FILE ACK_FILE ACK_LINES STALL_SINCE STALL_SENT IDLE_SINCE
+# 시작 때 이미 있던 보고함 줄은 읽은 것으로 친다. 나중에 생긴 파일은 0 줄부터 본다.
+for lead in "${!LEAD_DIR[@]}"; do
+  for rf in "${LEAD_DIR[$lead]}"/*-진행-한줄보고.md; do [ -f "$rf" ] && SEEN_FILE[$rf]="$(lines_of "$rf")"; done
+  f="$(newest_report "${LEAD_DIR[$lead]}")"; ACK_FILE[$lead]="$f"; ACK_LINES[$lead]="$(lines_of "${f:-/nonexistent}")"
+done
+EV_SEEN="$(lines_of "$EVENTS")"
+emit "START 감시 시작 (총괄: ${!LEAD_DIR[*]})"
+
+while true; do
+  now="$(date +%s)"
+  raw="$(herdr agent list 2>/dev/null)" || raw=""
+  list="$(jq -r '.result.agents[]? | "\(.name // .pane_id)\t\(.agent_status)"' <<< "$raw")"
+  panes="$(jq -r '.result.agents[]? | "\(.pane_id)\t\(.name // .pane_id)"' <<< "$raw")"
+  if [ -z "$list" ]; then sleep "$INTERVAL"; continue; fi
+
+  declare -A CUR=()
+  while IFS=$'\t' read -r name st; do [ -n "$name" ] && CUR[$name]="$st"; done <<< "$list"
+
+  for name in "${!CUR[@]}"; do
+    st="${CUR[$name]}"; prev="${PREV_STATUS[$name]:-}"
+    case "$st" in blocked|waiting) [ "$prev" != "$st" ] && emit "BLOCKED $name 승인·질문 대기" ;; esac
+    if [ "$st" = working ]; then unset 'IDLE_SINCE[$name]'; else : "${IDLE_SINCE[$name]:=$now}"; fi
+  done
+  # 소멸은 이름이 아니라 팬으로 본다(이름은 일이 바뀌면 바뀐다)
+  declare -A CUR_PANE=()
+  while IFS=$'\t' read -r pid pname; do [ -n "$pid" ] && CUR_PANE[$pid]="$pname"; done <<< "$panes"
+  for pid in "${!PREV_PANE[@]}"; do
+    [ -z "${CUR_PANE[$pid]:-}" ] && emit "GONE ${PREV_PANE[$pid]} ($pid) 에이전트가 사라짐"
+  done
+  unset PREV_PANE; declare -A PREV_PANE
+  for pid in "${!CUR_PANE[@]}"; do PREV_PANE[$pid]="${CUR_PANE[$pid]}"; done
+  unset PREV_STATUS; declare -A PREV_STATUS
+  for name in "${!CUR[@]}"; do PREV_STATUS[$name]="${CUR[$name]}"; done
+
+  # 보고함: 표식 줄은 바로, 총괄이 새 줄을 안 읽고 멈춰 있으면 STALL
+  for lead in "${!LEAD_DIR[@]}"; do
+    for rf in "${LEAD_DIR[$lead]}"/*-진행-한줄보고.md; do
+      [ -f "$rf" ] || continue
+      rn="$(lines_of "$rf")"; rs="${SEEN_FILE[$rf]:-0}"
+      if [ "$rn" -gt "$rs" ]; then
+        sed -n "$((rs + 1)),${rn}p" "$rf" | grep -E "$ATTN_RE" | cut -c1-260 | while IFS= read -r line; do emit "ATTN[$lead] $line"; done
+      fi
+      [ "$rf" = "${ACK_FILE[$lead]}" ] || PRE_SEEN[$rf]="$rs"
+      SEEN_FILE[$rf]="$rn"
+    done
+    f="$(newest_report "${LEAD_DIR[$lead]}")"; [ -n "$f" ] || continue
+    n="$(lines_of "$f")"
+    if [ "$f" != "${ACK_FILE[$lead]}" ]; then ACK_FILE[$lead]="$f"; ACK_LINES[$lead]="${PRE_SEEN[$f]:-0}"; unset 'STALL_SINCE[$lead]'; fi
+    if [ "${CUR[$lead]:-gone}" = working ]; then
+      ACK_LINES[$lead]="$n"; unset 'STALL_SINCE[$lead]'
+    elif [ "$n" -gt "${ACK_LINES[$lead]}" ]; then
+      # 하위 팬이 쓴 줄(이름표가 줄 머리에 있음)만 미처리로 센다. 총괄이 이름 없이 쓴 줄은 세지 않는다
+      others="$(sed -n "$((ACK_LINES[$lead] + 1)),${n}p" "$f" | grep -E '^-? ?[0-9:x]+ \[?(impl|probe|spec|review)-[a-z0-9_-]+' | grep -vcE "^-? ?[0-9:x]+ \[?$lead" || true)"
+      if [ "$others" -eq 0 ]; then ACK_LINES[$lead]="$n"; unset 'STALL_SINCE[$lead]'
+      else
+        : "${STALL_SINCE[$lead]:=$now}"
+        if [ $((now - STALL_SINCE[$lead])) -ge "$STALL_SEC" ] && [ "${STALL_SENT[$lead]:-0}" != "$n" ]; then
+          emit "STALL $lead 하위 보고 ${others}줄을 읽지 않고 멈춰 있음: $(tail -1 "$f" | cut -c1-160)"
+          STALL_SENT[$lead]="$n"
+        fi
+      fi
+    fi
+  done
+
+  # 할당받은 대상이 --stall-min 동안 한줄보고도 사건도 없으면 STALL (결정 대기 같은 조용한 멈춤)
+  evn="$(lines_of "$EVENTS")"
+  new_events=""; [ "$evn" -gt "$EV_SEEN" ] && new_events="$(sed -n "$((EV_SEEN + 1)),${evn}p" "$EVENTS" | grep -vE ' STALL[ \[]' || true)"
+  EV_SEEN="$evn"
+  if [ -s "$LEDGER" ]; then
+    while IFS=$'\t' read -r id ts owner target order artifact due state; do
+      [ "$state" = open ] || [ "$state" = late ] || continue
+      : "${SIG_AT[$id]:=$ts}"
+      target_re="(^|[^a-z0-9_-])${target}([^a-z0-9_-]|\$)"
+      signaled=0
+      if [ -n "$new_events" ] && grep -qE -- "$target_re" <<< "$new_events"; then signaled=1; fi
+      dirs=("${LEAD_DIR[@]}"); case "$artifact" in grep:*) gf="${artifact#grep:}"; dirs+=("$(dirname "${gf%%:*}")") ;; esac
+      for d in "${dirs[@]}"; do
+        for rf in "$d"/*-진행-한줄보고.md; do
+          [ -f "$rf" ] || continue
+          rn="$(lines_of "$rf")"
+          if [ -z "${SIG_SEEN[$rf]:-}" ]; then
+            # 감시 시작 때 이미 있던 줄은 신호가 아니다. 시작 뒤에 생긴 파일만 0 줄부터 본다
+            if [ "$FIRST_PASS" = 1 ]; then SIG_SEEN[$rf]="$rn"; else SIG_SEEN[$rf]=0; fi
+          fi
+          if [ "$rn" -gt "${SIG_SEEN[$rf]}" ]; then
+            sed -n "$((SIG_SEEN[$rf] + 1)),${rn}p" "$rf" | grep -qE -- "$target_re" && signaled=1
+          fi
+        done
+      done
+      # 같은 파일을 대장 줄마다 다시 읽지 않도록 줄 수 갱신은 아래에서 한꺼번에 한다
+      if [ "$signaled" = 1 ]; then SIG_AT[$id]="$now"; unset 'STALL_FIRED[$id]'; fi
+      if [ $((now - SIG_AT[$id])) -ge "$STALL_TARGET_SEC" ] && [ -z "${STALL_FIRED[$id]:-}" ]; then
+        emit "STALL[$owner] $id $target 할당 뒤 $(((now - SIG_AT[$id]) / 60))분째 한줄보고·사건이 없음(${CUR[$target]:-gone}): $order"
+        STALL_FIRED[$id]=1
+      fi
+    done < "$LEDGER"
+    for f in "${!SIG_SEEN[@]}"; do [ -f "$f" ] && SIG_SEEN[$f]="$(lines_of "$f")"; done
+  fi
+  FIRST_PASS=0
+
+  # 대장: 완료는 상태가 아니라 산출물로 판정한다
+  if [ -s "$LEDGER" ]; then
+    tmp="$(mktemp)"; changed=0
+    while IFS=$'\t' read -r id ts owner target order artifact due state; do
+      [ -n "$id" ] || continue
+      case "$state" in open|late|noart|unaccepted)
+        arrived=0
+        case "$artifact" in
+          grep:*) gf="${artifact#grep:}"; gp="${gf#*:}"; gf="${gf%%:*}"
+                  # 보고함은 날짜별 파일이 함께 쓰이므로 같은 폴더의 보고함 파일을 모두 본다
+                  case "$gf" in *-진행-한줄보고.md) gfs=("$(dirname "$gf")"/*-진행-한줄보고.md) ;; *) gfs=("$gf") ;; esac
+                  for g1 in "${gfs[@]}"; do
+                    [ -f "$g1" ] && [ "$(stat -c %Y "$g1")" -ge "$ts" ] && grep -qE "$gp" "$g1" && arrived=1
+                  done ;;
+          *) [ -e "$artifact" ] && [ "$(stat -c %Y "$artifact")" -ge "$ts" ] && arrived=1 ;;
+        esac
+        st="${CUR[$target]:-gone}"
+        if [ "$arrived" = 1 ]; then emit "DONE[$owner] $id $target 산출물 도착: $artifact"; state=done; changed=1
+        elif [ "$state" = unaccepted ]; then
+          [ "$st" = working ] && { state=open; changed=1; } || { [ $((now - ts)) -ge 60 ] && [ $(( (now - ts) % 600 )) -lt "$INTERVAL" ] && emit "UNACCEPTED[$owner] $id $target 지시가 접수되지 않음"; }
+        elif [ "$state" = open ] && [ "$st" != working ] && [ -n "${IDLE_SINCE[$target]:-}" ] && [ $((now - IDLE_SINCE[$target])) -ge "$NOART_SEC" ] && [ $((now - ts)) -ge "$NOART_SEC" ]; then
+          # 턴은 끝났어도 배경 셸(빌드·시험)이 돌고 있으면 일하는 중이다
+          # 하위 팬에 맡기고 기다리는 중이어도(그 대상이 낸 열린 지시가 대장에 있음) 일하는 중이다
+          if awk -F'\t' -v o="$target" '$3==o && $8=="open"{f=1} END{exit !f}' "$LEDGER"; then IDLE_SINCE[$target]="$now"
+          elif herdr agent read "$target" --source visible 2>/dev/null | tail -6 | grep -qE '[0-9]+ shells?( still running)?'; then IDLE_SINCE[$target]="$now"
+          else emit "NOART[$owner] $id $target 멈췄는데($st) 산출물 없음: $artifact"; state=noart; changed=1; fi
+        elif [ "$state" != late ] && [ "$now" -ge "$due" ]; then
+          emit "OVERDUE[$owner] $id $target 기한 초과($st): $artifact"; state=late; changed=1
+        fi ;;
+      esac
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$ts" "$owner" "$target" "$order" "$artifact" "$due" "$state" >> "$tmp"
+    done < "$LEDGER"
+    # 감시 도는 사이 대장에 덧붙은 줄을 잃지 않는다
+    if [ "$changed" = 1 ]; then
+      total="$(wc -l < "$LEDGER")"; done_n="$(wc -l < "$tmp")"
+      [ "$total" -gt "$done_n" ] && tail -n "$((total - done_n))" "$LEDGER" >> "$tmp"
+      cat "$tmp" > "$LEDGER"
+    fi
+    rm -f "$tmp"
+  fi
+  sleep "$INTERVAL"
+done
