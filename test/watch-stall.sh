@@ -25,4 +25,14 @@ sleep 2
 n2="$(grep -c 'STALL\[pm\].*impl-q' "$COWORK_STATE_DIR/events.log")"
 check "신호 직후엔 STALL 안 늘어남" "$n1" "$n2"
 kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null
+
+# 이름이 비슷한 다른 에이전트의 줄은 신호가 아니다(impl-qa 는 impl-q 가 아님)
+new_sandbox; mkdir -p "$SB/lead"; rep="$SB/lead/20261124-진행-한줄보고.md"; : > "$rep"
+now="$(date +%s)"
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' id2 "$now" pm impl-q "$SB/o.md" "grep:$rep:ZZZZ" "$((now+3600))" open > "$COWORK_STATE_DIR/ledger.tsv"
+export COWORK_STALL_SEC=6
+"$BIN/agent-bus-watch" --lead lead="$SB/lead" --interval 1 & wp=$!
+sleep 3; echo "- 10:30 impl-qa: 진행" >> "$rep"; sleep 5
+check "접두 이름은 신호 아님" 1 "$(grep -c 'STALL\[pm\].*impl-q ' "$COWORK_STATE_DIR/events.log")"
+kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null
 finish

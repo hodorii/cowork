@@ -32,7 +32,7 @@ newest_report() { ls -t "$1"/*-진행-한줄보고.md 2>/dev/null | head -1; }
 lines_of() { [ -f "$1" ] && wc -l < "$1" || echo 0; }
 
 declare -A SIG_AT SIG_SEEN STALL_FIRED
-EV_SEEN=0
+EV_SEEN=0; FIRST_PASS=1
 declare -A PREV_STATUS SEEN_FILE ACK_FILE ACK_LINES STALL_SINCE STALL_SENT IDLE_SINCE
 # 시작 때 이미 있던 보고함 줄은 읽은 것으로 친다. 나중에 생긴 파일은 0 줄부터 본다.
 for lead in "${!LEAD_DIR[@]}"; do
@@ -106,18 +106,20 @@ while true; do
     while IFS=$'\t' read -r id ts owner target order artifact due state; do
       [ "$state" = open ] || [ "$state" = late ] || continue
       : "${SIG_AT[$id]:=$ts}"
+      target_re="(^|[^a-z0-9_-])${target}([^a-z0-9_-]|\$)"
       signaled=0
-      if [ -n "$new_events" ] && grep -qF -- "$target" <<< "$new_events"; then signaled=1; fi
+      if [ -n "$new_events" ] && grep -qE -- "$target_re" <<< "$new_events"; then signaled=1; fi
       dirs=("${LEAD_DIR[@]}"); case "$artifact" in grep:*) gf="${artifact#grep:}"; dirs+=("$(dirname "${gf%%:*}")") ;; esac
       for d in "${dirs[@]}"; do
         for rf in "$d"/*-진행-한줄보고.md; do
           [ -f "$rf" ] || continue
           rn="$(lines_of "$rf")"
           if [ -z "${SIG_SEEN[$rf]:-}" ]; then
-            if [ "$(stat -c %Y "$rf")" -ge "$ts" ]; then SIG_SEEN[$rf]=0; else SIG_SEEN[$rf]="$rn"; fi
+            # 감시 시작 때 이미 있던 줄은 신호가 아니다. 시작 뒤에 생긴 파일만 0 줄부터 본다
+            if [ "$FIRST_PASS" = 1 ]; then SIG_SEEN[$rf]="$rn"; else SIG_SEEN[$rf]=0; fi
           fi
           if [ "$rn" -gt "${SIG_SEEN[$rf]}" ]; then
-            sed -n "$((SIG_SEEN[$rf] + 1)),${rn}p" "$rf" | grep -qF -- "$target" && signaled=1
+            sed -n "$((SIG_SEEN[$rf] + 1)),${rn}p" "$rf" | grep -qE -- "$target_re" && signaled=1
           fi
         done
       done
@@ -130,6 +132,7 @@ while true; do
     done < "$LEDGER"
     for f in "${!SIG_SEEN[@]}"; do [ -f "$f" ] && SIG_SEEN[$f]="$(lines_of "$f")"; done
   fi
+  FIRST_PASS=0
 
   # 대장: 완료는 상태가 아니라 산출물로 판정한다
   if [ -s "$LEDGER" ]; then

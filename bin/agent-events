@@ -13,7 +13,7 @@ POLL_SEC="${COWORK_POLL_SEC:-5}"
 WATCH_PATTERN="${COWORK_WATCH_PATTERN:-bin/agent-bus-watch}"
 DEFAULT_REPORT_DIRS="$HOME/w/ops/agent-bus/pm/inbox:$HOME/w-adv/ops/agent-bus/pm/inbox:$HOME/archgenworks-platform/ops/agent-bus/pm/inbox:$HOME/tools/agent-bus/pm/inbox"
 SEEN_KEEP=1000
-KEY_CHARS=100
+KEY_CHARS=260
 
 reader="${1:?usage: agent-events <읽는 이 이름> [--filter <정규식>] [--merged] [--next] [--reports <폴더>:...]}"; shift
 filter='.'; is_merged=0; is_next=0; report_dirs="${COWORK_REPORT_DIRS:-$DEFAULT_REPORT_DIRS}"
@@ -56,39 +56,33 @@ save_report_cursor() {
   mv "$RCURSOR.tmp" "$RCURSOR"
 }
 
-# 보고함 줄과 사건을 모아 PENDING 에 담는다. 읽은 자리는 내보낸 뒤에 확정한다.
-PENDING=()
+# 보고함 줄과 사건을 모아 PENDING 에 담는다(중복 제거용 키는 PEND_KEY 에 나란히). 읽은 자리는 내보낸 뒤에 확정한다.
+PENDING=(); PEND_KEY=()
 gather() {
-  PENDING=(); local off total line f n c key body
+  PENDING=(); PEND_KEY=(); local off total line f n c body
   off="$(cat "$OFFSET")"; total="$(wc -l < "$EVENTS")"
   [ "$total" -lt "$off" ] && off=0
   NEW_OFFSET="$total"
   declare -gA NEW_RCUR=()
-  declare -A BATCH_KEYS=()
   if [ "$is_merged" = 1 ]; then
     while IFS= read -r f; do
       n="$(wc -l < "$f")"; c="${RCUR[$f]:-0}"; [ "$n" -lt "$c" ] && c=0
       NEW_RCUR[$f]="$n"
       [ "$n" -gt "$c" ] || continue
       while IFS= read -r line; do
-        key="$(key_of "$line")"
-        if grep -qx "$key" "$SEEN" || [ -n "${BATCH_KEYS[$key]:-}" ]; then continue; fi
-        BATCH_KEYS[$key]=1
         PENDING+=("$(date '+%m-%d %H:%M:%S') 보고[$(project_of "$f")] ${line:0:260}")
+        PEND_KEY+=("$(key_of "$line")")
       done < <(sed -n "$((c + 1)),${n}p" "$f")
     done < <(report_files)
   fi
   if [ "$total" -gt "$off" ]; then
     while IFS= read -r line; do
-      if [ "$is_merged" = 1 ] && [[ "$line" =~ ^[0-9-]+\ [0-9:]+\ ATTN\[[^]]*\]\ (.*)$ ]]; then
-        body="${BASH_REMATCH[1]}"; key="$(key_of "$body")"
-        if grep -qx "$key" "$SEEN" || [ -n "${BATCH_KEYS[$key]:-}" ]; then continue; fi
-        BATCH_KEYS[$key]=1
-      fi
       PENDING+=("$line")
+      if [ "$is_merged" = 1 ] && [[ "$line" =~ ^[0-9-]+\ [0-9:]+\ ATTN\[[^]]*\]\ (.*)$ ]]; then
+        body="${BASH_REMATCH[1]}"; PEND_KEY+=("$(key_of "$body")")
+      else PEND_KEY+=(""); fi
     done < <(sed -n "$((off + 1)),${total}p" "$EVENTS")
   fi
-  BATCH_KEY_LIST=("${!BATCH_KEYS[@]}")
 }
 
 commit() {
@@ -96,25 +90,36 @@ commit() {
   if [ "$is_merged" = 1 ]; then
     local p; for p in "${!NEW_RCUR[@]}"; do RCUR[$p]="${NEW_RCUR[$p]}"; done
     save_report_cursor
-    if [ "${#BATCH_KEY_LIST[@]}" -gt 0 ]; then
-      printf '%s\n' "${BATCH_KEY_LIST[@]}" >> "$SEEN"
+    if [ "${#SHOWN_KEYS[@]}" -gt 0 ]; then
+      printf '%s\n' "${SHOWN_KEYS[@]}" >> "$SEEN"
       tail -n "$SEEN_KEEP" "$SEEN" > "$SEEN.tmp" && mv "$SEEN.tmp" "$SEEN"
     fi
   fi
 }
 
+# 필터를 먼저 건 뒤 중복을 제거한다. 필터에 걸러진 줄은 키를 남기지 않아 같은 보고의 다른 형태가 살아남는다.
 emit_pending() {
-  [ "${#PENDING[@]}" -gt 0 ] || return 1
-  local shown; shown="$(printf '%s\n' "${PENDING[@]}" | grep -E --line-buffered "$filter" || true)"
-  [ -n "$shown" ] && printf '%s\n' "$shown"
+  SHOWN_KEYS=(); local i shown_any=1 key
+  declare -A batch=()
+  for i in "${!PENDING[@]}"; do
+    grep -qE "$filter" <<< "${PENDING[$i]}" || continue
+    key="${PEND_KEY[$i]}"
+    if [ -n "$key" ]; then
+      if grep -qx "$key" "$SEEN" || [ -n "${batch[$key]:-}" ]; then continue; fi
+      batch[$key]=1; SHOWN_KEYS+=("$key")
+    fi
+    printf '%s\n' "${PENDING[$i]}"; shown_any=0
+  done
   commit
-  [ -n "$shown" ]
+  return "$shown_any"
 }
 
+exec 9> "$STATE_DIR/lock.$reader"
 while true; do
+  flock 9
   gather
   if emit_pending && [ "$is_next" = 1 ]; then exit 0; fi
-  [ "${#PENDING[@]}" -gt 0 ] || commit
+  flock -u 9
   # 감시 프로세스가 죽으면 침묵이 성공으로 읽히므로 그 사실을 사건으로 낸다
   if ! pgrep -f "$WATCH_PATTERN" >/dev/null; then
     echo "WATCHDOWN 감시 프로세스가 죽었다. 다시 띄워라"

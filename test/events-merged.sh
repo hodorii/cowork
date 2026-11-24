@@ -40,6 +40,26 @@ sleep 2; echo "11-24 11:00:00 DONE[pm] z 산출물" >> "$COWORK_STATE_DIR/events
 kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
 check "기존 모드 동작" 1 "$(grep -c 'DONE\[pm\] z' "$SB/out")"
 
+# 필터가 보고 줄을 숨겨도 같은 보고의 ATTN 사건은 나온다
+new_sandbox
+timeout 2 "$EV" pm --merged --next --filter 'ATTN' >/dev/null
+line="- 10:05 impl-a: 결정 필요: 방법 A/B"
+echo "$line" >> "$SB/r1/20261124-진행-한줄보고.md"
+echo "11-24 10:05:30 ATTN[pm] $line" >> "$COWORK_STATE_DIR/events.log"
+out="$(timeout 5 "$EV" pm --merged --next --filter 'ATTN')"; check "필터가 보고줄을 걸러도 ATTN 은 나옴" 1 "$(grep -c '방법 A/B' <<< "$out")"
+
+# 앞부분이 같고 끝만 다른 긴 보고, 다른 보고함의 같은 문구는 각각 나온다
+new_sandbox; timeout 2 "$EV" pm --merged --next >/dev/null
+long="$(printf '가%.0s' $(seq 1 120))"
+printf -- '- %s1\n- %s2\n' "$long" "$long" >> "$SB/r1/20261124-진행-한줄보고.md"
+out="$(timeout 5 "$EV" pm --merged --next)"; check "긴 줄 뒷부분이 다르면 둘 다" 2 "$(grep -c '가가가' <<< "$out")"
+
+# 같은 읽는 이를 동시에 걸어도 이중 출력이 없다
+new_sandbox; timeout 2 "$EV" pm --merged --next >/dev/null
+for k in 1 2 3; do echo "- 10:0$k impl-a: 보고$k" >> "$SB/r1/20261124-진행-한줄보고.md"; done
+( timeout 8 "$EV" pm --merged --next > "$SB/o1" 2>&1 & timeout 8 "$EV" pm --merged --next > "$SB/o2" 2>&1 & wait )
+check "동시 실행 합계 3줄" 3 "$(cat "$SB/o1" "$SB/o2" | grep -c '보고[123]')"
+
 # --next 에서 감시가 죽었으면 그 사실이 사건이다
 new_sandbox; export COWORK_WATCH_PATTERN='bash'  # 시험 셸이 존재 → 살아 있음
 timeout 3 "$EV" pm --next >/dev/null; check "감시 살아 있으면 대기" 124 $?
