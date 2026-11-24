@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # agent-bus-watch — herdr 에는 푸시가 없어 상주 감시가 사건을 한 파일에 적는다.
 # 지시한 쪽은 그 파일을 agent-events 로 읽는다(감시 도구가 만료돼도 사건은 파일에 남는다).
-# usage: agent-bus-watch --lead <총괄 이름>=<보고함 폴더> [--lead ...] [--interval 초]
-# 사건: BLOCKED(승인 대기) GONE(소멸) STALL(총괄이 새 보고를 안 읽음) ATTN(사람 결정·이상 표식 줄)
+# usage: agent-bus-watch --lead <총괄 이름>=<보고함 폴더> [--lead ...] [--interval 초] [--stall-min 분(기본 20)]
+# 사건: BLOCKED(승인 대기·agent-report blocked) GONE(소멸) STALL(총괄이 새 보고를 안 읽음) ATTN(사람 결정·이상 표식 줄)
+#       TARGETSTALL 은 STALL 로 낸다: 할당 뒤 --stall-min 동안 그 대상의 한줄보고도 사건도 없음
 #       DONE(대장 산출물 도착) NOART(멈췄는데 산출물 없음) OVERDUE(기한 초과) UNACCEPTED(접수 안 됨)
 set -uo pipefail
 
@@ -12,6 +13,7 @@ EVENTS="$STATE_DIR/events.log"
 INTERVAL=20
 STALL_SEC=180
 NOART_SEC=300
+STALL_TARGET_SEC="${COWORK_STALL_SEC:-1200}"
 ATTN_RE='사용자 결정|사용자 확인|사용자·pm|pm 보고|결정 필요|확인 필요|\[이상\]|실패|막힘|막혔|접수 안 됨'
 
 declare -A LEAD_DIR PRE_SEEN PREV_PANE
@@ -19,6 +21,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --lead) LEAD_DIR["${2%%=*}"]="${2#*=}"; shift 2 ;;
     --interval) INTERVAL="$2"; shift 2 ;;
+    --stall-min) STALL_TARGET_SEC=$(( $2 * 60 )); shift 2 ;;
     *) echo "모르는 인자: $1" >&2; exit 2 ;;
   esac
 done
@@ -28,12 +31,15 @@ emit() { printf '%s %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >> "$EVENTS"; }
 newest_report() { ls -t "$1"/*-진행-한줄보고.md 2>/dev/null | head -1; }
 lines_of() { [ -f "$1" ] && wc -l < "$1" || echo 0; }
 
+declare -A SIG_AT SIG_SEEN STALL_FIRED
+EV_SEEN=0
 declare -A PREV_STATUS SEEN_FILE ACK_FILE ACK_LINES STALL_SINCE STALL_SENT IDLE_SINCE
 # 시작 때 이미 있던 보고함 줄은 읽은 것으로 친다. 나중에 생긴 파일은 0 줄부터 본다.
 for lead in "${!LEAD_DIR[@]}"; do
   for rf in "${LEAD_DIR[$lead]}"/*-진행-한줄보고.md; do [ -f "$rf" ] && SEEN_FILE[$rf]="$(lines_of "$rf")"; done
   f="$(newest_report "${LEAD_DIR[$lead]}")"; ACK_FILE[$lead]="$f"; ACK_LINES[$lead]="$(lines_of "${f:-/nonexistent}")"
 done
+EV_SEEN="$(lines_of "$EVENTS")"
 emit "START 감시 시작 (총괄: ${!LEAD_DIR[*]})"
 
 while true; do
@@ -91,6 +97,39 @@ while true; do
       fi
     fi
   done
+
+  # 할당받은 대상이 --stall-min 동안 한줄보고도 사건도 없으면 STALL (결정 대기 같은 조용한 멈춤)
+  evn="$(lines_of "$EVENTS")"
+  new_events=""; [ "$evn" -gt "$EV_SEEN" ] && new_events="$(sed -n "$((EV_SEEN + 1)),${evn}p" "$EVENTS" | grep -vE ' STALL[ \[]' || true)"
+  EV_SEEN="$evn"
+  if [ -s "$LEDGER" ]; then
+    while IFS=$'\t' read -r id ts owner target order artifact due state; do
+      [ "$state" = open ] || [ "$state" = late ] || continue
+      : "${SIG_AT[$id]:=$ts}"
+      signaled=0
+      if [ -n "$new_events" ] && grep -qF -- "$target" <<< "$new_events"; then signaled=1; fi
+      dirs=("${LEAD_DIR[@]}"); case "$artifact" in grep:*) gf="${artifact#grep:}"; dirs+=("$(dirname "${gf%%:*}")") ;; esac
+      for d in "${dirs[@]}"; do
+        for rf in "$d"/*-진행-한줄보고.md; do
+          [ -f "$rf" ] || continue
+          rn="$(lines_of "$rf")"
+          if [ -z "${SIG_SEEN[$rf]:-}" ]; then
+            if [ "$(stat -c %Y "$rf")" -ge "$ts" ]; then SIG_SEEN[$rf]=0; else SIG_SEEN[$rf]="$rn"; fi
+          fi
+          if [ "$rn" -gt "${SIG_SEEN[$rf]}" ]; then
+            sed -n "$((SIG_SEEN[$rf] + 1)),${rn}p" "$rf" | grep -qF -- "$target" && signaled=1
+          fi
+        done
+      done
+      # 같은 파일을 대장 줄마다 다시 읽지 않도록 줄 수 갱신은 아래에서 한꺼번에 한다
+      if [ "$signaled" = 1 ]; then SIG_AT[$id]="$now"; unset 'STALL_FIRED[$id]'; fi
+      if [ $((now - SIG_AT[$id])) -ge "$STALL_TARGET_SEC" ] && [ -z "${STALL_FIRED[$id]:-}" ]; then
+        emit "STALL[$owner] $id $target 할당 뒤 $(((now - SIG_AT[$id]) / 60))분째 한줄보고·사건이 없음(${CUR[$target]:-gone}): $order"
+        STALL_FIRED[$id]=1
+      fi
+    done < "$LEDGER"
+    for f in "${!SIG_SEEN[@]}"; do [ -f "$f" ] && SIG_SEEN[$f]="$(lines_of "$f")"; done
+  fi
 
   # 대장: 완료는 상태가 아니라 산출물로 판정한다
   if [ -s "$LEDGER" ]; then

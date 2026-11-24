@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# agent-report — 하위 에이전트가 감시에 사건을 직접 올린다.
+# usage: agent-report blocked "<사유>" [--name <에이전트 이름>]
+#   결정 대기·권한 거부·시험 실패 판정 대기처럼 사람·상위 판단이 없으면 못 가는 때 바로 쓴다.
+#   이름은 --name, COWORK_AGENT_NAME, herdr 팬 이름 순으로 정한다.
+set -uo pipefail
+STATE_DIR="${COWORK_STATE_DIR:-$HOME/.agents/cowork/state}"
+EVENTS="$STATE_DIR/events.log"
+
+usage() { echo 'usage: agent-report blocked "<사유>" [--name <이름>]' >&2; exit 2; }
+[ "${1:-}" = blocked ] || usage
+shift
+reason="${1:-}"; [ -n "$reason" ] || usage
+shift
+name="${COWORK_AGENT_NAME:-}"
+[ "${1:-}" = "--name" ] && name="${2:-}"
+if [ -z "$name" ] && [ -n "${HERDR_PANE_ID:-}" ]; then
+  name="$(herdr agent get "$HERDR_PANE_ID" 2>/dev/null | jq -r '.result.agent.name // empty')"
+fi
+[ -n "$name" ] || { echo "agent-report: 에이전트 이름을 모른다. --name 을 줘라" >&2; exit 3; }
+
+mkdir -p "$STATE_DIR"
+one_line="$(printf '%s' "$reason" | tr '\n' ' ' | cut -c1-300)"
+printf '%s BLOCKED %s 자진보고: %s\n' "$(date '+%m-%d %H:%M:%S')" "$name" "$one_line" >> "$EVENTS"
+echo "막힘을 올렸다: $name — $one_line"
