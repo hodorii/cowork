@@ -4,11 +4,13 @@
 # usage: agent-bus-watch --lead <총괄 이름>=<보고함 폴더> [--lead ...] [--interval 초] [--stall-min 분(기본 20)]
 # 사건: BLOCKED(승인 대기·agent-report blocked) GONE(소멸) STALL(총괄이 새 보고를 안 읽음) ATTN(사람 결정·이상 표식 줄)
 #       TARGETSTALL 은 STALL 로 낸다: 할당 뒤 --stall-min 동안 그 대상의 한줄보고도 사건도 없음
+#       STALL[owner] longrun: agent-report longrun 으로 등록한 진행 파일이 기대 간격 넘게 안 변함
 #       DONE(대장 산출물 도착) NOART(멈췄는데 산출물 없음) OVERDUE(기한 초과) UNACCEPTED(접수 안 됨)
 set -uo pipefail
 
 STATE_DIR="${COWORK_STATE_DIR:-$HOME/.agents/cowork/state}"
 LEDGER="$STATE_DIR/ledger.tsv"
+LONGRUN="$STATE_DIR/longrun.tsv"
 EVENTS="$STATE_DIR/events.log"
 INTERVAL=20
 STALL_SEC=180
@@ -42,8 +44,33 @@ done
 EV_SEEN="$(lines_of "$EVENTS")"
 emit "START 감시 시작 (총괄: ${!LEAD_DIR[*]})"
 
+# agent-report longrun 으로 등록된 배경 장시간 작업: 진행 파일(없으면 등록 시각)이 every 넘게 안 변하면 STALL.
+# 매 바퀴 비용을 줄이려고 파일 시각은 stat 한 번으로 모아 읽는다.
+declare -A LONGRUN_FIRED
+check_longrun() {
+  [ -s "$LONGRUN" ] || return 0
+  local id ts owner label file every state f m i last
+  local -a l_id=() l_ts=() l_owner=() l_label=() l_file=() l_every=()
+  while IFS=$'\t' read -r id ts owner label file every state; do
+    [ "$state" = active ] || continue
+    l_id+=("$id"); l_ts+=("$ts"); l_owner+=("$owner"); l_label+=("$label"); l_file+=("$file"); l_every+=("$every")
+  done < "$LONGRUN"
+  [ "${#l_id[@]}" -gt 0 ] || return 0
+  local -A file_mtime=()
+  while IFS=$'\t' read -r f m; do file_mtime[$f]="$m"; done < <(stat -c $'%n\t%Y' -- "${l_file[@]}" 2>/dev/null)
+  for i in "${!l_id[@]}"; do
+    last="${file_mtime[${l_file[$i]}]:-0}"
+    [ "$last" -ge "${l_ts[$i]}" ] || last="${l_ts[$i]}"
+    if [ $((now - last)) -ge "${l_every[$i]}" ] && [ "${LONGRUN_FIRED[${l_id[$i]}]:-}" != "$last" ]; then
+      emit "STALL[${l_owner[$i]}] longrun ${l_label[$i]} $(((now - last) / 60))분째 진행 파일 무변화: ${l_file[$i]}"
+      LONGRUN_FIRED[${l_id[$i]}]="$last"
+    fi
+  done
+}
+
 while true; do
   now="$(date +%s)"
+  check_longrun
   raw="$(herdr agent list 2>/dev/null)" || raw=""
   list="$(jq -r '.result.agents[]? | "\(.name // .pane_id)\t\(.agent_status)"' <<< "$raw")"
   panes="$(jq -r '.result.agents[]? | "\(.pane_id)\t\(.name // .pane_id)"' <<< "$raw")"
