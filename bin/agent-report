@@ -1,25 +1,83 @@
 #!/usr/bin/env bash
-# agent-report — 하위 에이전트가 감시에 사건을 직접 올린다.
+# agent-report — 하위 에이전트가 감시에 사건·상태를 직접 올린다.
 # usage: agent-report blocked "<사유>" [--name <에이전트 이름>]
 #   결정 대기·권한 거부·시험 실패 판정 대기처럼 사람·상위 판단이 없으면 못 가는 때 바로 쓴다.
+#        agent-report longrun <라벨> --file <진행 파일> --every <분> [--name <이름>]
+#   배경으로 장시간 작업을 시작할 때 쓴다. 감시가 진행 파일을 --every 분 넘게 못 보면 STALL 로 낸다.
+#   같은 이름·라벨로 다시 부르면 갱신이다.
+#        agent-report longrun-done <라벨> [--name <이름>]    작업이 끝나면 등록을 해제한다.
 #   이름은 --name, COWORK_AGENT_NAME, herdr 팬 이름 순으로 정한다.
 set -uo pipefail
 STATE_DIR="${COWORK_STATE_DIR:-$HOME/.agents/cowork/state}"
 EVENTS="$STATE_DIR/events.log"
+LONGRUN="$STATE_DIR/longrun.tsv"
 
-usage() { echo 'usage: agent-report blocked "<사유>" [--name <이름>]' >&2; exit 2; }
-[ "${1:-}" = blocked ] || usage
-shift
-reason="${1:-}"; [ -n "$reason" ] || usage
-shift
-name="${COWORK_AGENT_NAME:-}"
-[ "${1:-}" = "--name" ] && name="${2:-}"
-if [ -z "$name" ] && [ -n "${HERDR_PANE_ID:-}" ]; then
-  name="$(herdr agent get "$HERDR_PANE_ID" 2>/dev/null | jq -r '.result.agent.name // empty')"
-fi
-[ -n "$name" ] || { echo "agent-report: 에이전트 이름을 모른다. --name 을 줘라" >&2; exit 3; }
+usage() {
+  echo 'usage: agent-report blocked "<사유>" [--name <이름>]' >&2
+  echo '       agent-report longrun <라벨> --file <진행 파일> --every <분> [--name <이름>]' >&2
+  echo '       agent-report longrun-done <라벨> [--name <이름>]' >&2
+  exit 2
+}
 
-mkdir -p "$STATE_DIR"
-one_line="$(printf '%s' "$reason" | tr '\n' ' ' | cut -c1-300)"
-printf '%s BLOCKED %s 자진보고: %s\n' "$(date '+%m-%d %H:%M:%S')" "$name" "$one_line" >> "$EVENTS"
-echo "막힘을 올렸다: $name — $one_line"
+resolve_name() {
+  [ -n "$name" ] || name="${COWORK_AGENT_NAME:-}"
+  if [ -z "$name" ] && [ -n "${HERDR_PANE_ID:-}" ]; then
+    name="$(herdr agent get "$HERDR_PANE_ID" 2>/dev/null | jq -r '.result.agent.name // empty')"
+  fi
+  [ -n "$name" ] || { echo "agent-report: 에이전트 이름을 모른다. --name 을 줘라" >&2; exit 3; }
+}
+
+# 인자 뒤쪽의 --name/--file/--every 를 읽는다
+parse_options() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --name) name="${2:-}"; shift 2 ;;
+      --file) progress_file="${2:-}"; shift 2 ;;
+      --every) every_min="${2:-}"; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+}
+
+# 같은 이름·라벨 행을 빼고 남은 행을 새 파일로 쓴다(동시에 쓰는 팬끼리 잠근다)
+rewrite_longrun() { # 거른 뒤 덧붙일 행(없으면 빈 문자열)
+  mkdir -p "$STATE_DIR"; touch "$LONGRUN"
+  exec 8> "$STATE_DIR/lock.longrun"; flock 8
+  awk -F'\t' -v o="$name" -v l="$label" '!($3==o && $4==l)' "$LONGRUN" > "$LONGRUN.tmp"
+  [ -z "$1" ] || printf '%s\n' "$1" >> "$LONGRUN.tmp"
+  mv "$LONGRUN.tmp" "$LONGRUN"
+}
+
+command_name="${1:-}"; [ $# -gt 0 ] && shift
+name=""; progress_file=""; every_min=""
+case "$command_name" in
+  blocked)
+    reason="${1:-}"; [ -n "$reason" ] || usage
+    shift
+    parse_options "$@"; resolve_name
+    mkdir -p "$STATE_DIR"
+    one_line="$(printf '%s' "$reason" | tr '\n' ' ' | cut -c1-300)"
+    printf '%s BLOCKED %s 자진보고: %s\n' "$(date '+%m-%d %H:%M:%S')" "$name" "$one_line" >> "$EVENTS"
+    echo "막힘을 올렸다: $name — $one_line" ;;
+  longrun)
+    label="${1:-}"; [ -n "$label" ] || usage
+    shift
+    parse_options "$@"
+    [ -n "$progress_file" ] || usage
+    [[ "$every_min" =~ ^[1-9][0-9]*$ ]] || usage
+    resolve_name
+    now="$(date +%s)"
+    rewrite_longrun "$(printf '%s/%s\t%s\t%s\t%s\t%s\t%s\tactive' "$name" "$label" "$now" "$name" "$label" "$progress_file" "$((every_min * 60))")"
+    echo "장시간 작업을 등록했다: $name $label — $progress_file 이 ${every_min}분 넘게 안 변하면 STALL" ;;
+  longrun-done)
+    label="${1:-}"; [ -n "$label" ] || usage
+    shift
+    parse_options "$@"; resolve_name
+    mkdir -p "$STATE_DIR"; touch "$LONGRUN"
+    exec 8> "$STATE_DIR/lock.longrun"; flock 8
+    awk -F'\t' -v o="$name" -v l="$label" 'BEGIN{OFS=FS} $3==o && $4==l{$7="done"; f=1} {print} END{exit !f}' "$LONGRUN" > "$LONGRUN.tmp" \
+      || { rm -f "$LONGRUN.tmp"; echo "agent-report: 등록된 장시간 작업이 없다: $name $label" >&2; exit 4; }
+    mv "$LONGRUN.tmp" "$LONGRUN"
+    echo "장시간 작업을 해제했다: $name $label" ;;
+  *) usage ;;
+esac
