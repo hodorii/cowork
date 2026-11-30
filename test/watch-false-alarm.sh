@@ -34,11 +34,13 @@ row g1 "$now" pm impl-q "$SB/o.md" "fix:$res:결과 파일 문구 완료" "$((no
 row g2 "$now" pm w9:p60 "$SB/o.md" "fix:$rep:팬 ID 대상 문구 완료" "$((now+3600))" open >> "$LEDGER"
 row g3 "$now" pm impl-q "$SB/o.md" "fix:$SB/lead/big-진행-한줄보고.md:큰 파일 문구 끝남" "$((now+3600))" open >> "$LEDGER"
 { echo "- 10:00 impl-q: 큰 파일 문구 끝남"; seq 1 60000; } > "$SB/lead/big-진행-한줄보고.md"
+row h1 "$now" pm impl-q "$SB/o.md" "fix:$rep:impl-q 끝" "$((now+3600))" open >> "$LEDGER"
 row f8 "$((now+60))" pm impl-q "$SB/o.md" "fix:$rep:$phrase" "$((now+3600))" open >> "$LEDGER"
 "$BIN/agent-bus-watch" --lead lead="$SB/lead" --interval 1 & wp=$!
 sleep 2
 { echo "- 10:00 impl-q: $phrase"; echo "- 10:01 impl-z: 공통문구 완료 보고"; echo "- 10:02 impl-q: 끝(a)"; echo "- 10:03 lead: impl-q 에게 '복창 문구 끝났음' 이라 쓰라고 지시함"; echo "- 11-30 10:04 impl-r: 날짜 접두 문구 끝남"; } >> "$rep"
 echo "결과 파일 문구 완료" >> "$res"; echo "- 10:05 x: 팬 ID 대상 문구 완료" >> "$rep"
+echo "- 10:06 impl-q 끝" >> "$rep"
 sleep 4
 check "T1 결과 파일은 대상 이름 없이 문구+mtime 으로 인정" done "$(state_of g1)"
 check "T1 팬 ID 대상은 이름 조건 면제" done "$(state_of g2)"
@@ -52,6 +54,7 @@ check "T1 대상 이름 없는 줄은 인정 안 함" open "$(state_of f5)"
 check "T1 대상 이름은 줄 어디든 인정" done "$(state_of f6)"
 check "T1 날짜 접두가 붙은 줄도 인정" done "$(state_of f7)"
 check "T1 지시(ts) 뒤에 바뀌지 않은 파일은 인정 안 함" open "$(state_of f8)"
+check "T1 이름 밖 문구가 6자 미만이면 인정 안 함" open "$(state_of h1)"
 check "T1 STALL·NOART 0" 0 "$(grep -cE 'STALL\[pm\] f1|NOART\[pm\] f1' "$EV")"
 echo "- 10:03 impl-q: 공통문구 완료 보고" >> "$rep"; sleep 3
 check "대상 이름이 있는 줄이면 인정" done "$(state_of f5)"

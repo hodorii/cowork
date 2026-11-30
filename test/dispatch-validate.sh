@@ -134,4 +134,15 @@ touch "$COWORK_STATE_DIR/prompt-fail"; rows0="$(wc -l < "$LEDGER")"; sum0="$(md5
 PATH="$SB/awkfail:$PATH" "$BIN/agent-dispatch" impl-q "$order" "$SB/out/awkfail.md" 30 요지 >/dev/null 2>&1
 check "awk 실패 때 원장 행이 사라지지 않음(예약 행만 남음)" "$((rows0 + 1))" "$(wc -l < "$LEDGER")"
 rm -f "$COWORK_STATE_DIR/prompt-fail"
+
+# 4차 검토: 이름 밖 문구, 제어 문자, 빈 owner
+rejected "이름만 있는 fix 문구" "fix:$rep:impl-q"
+rejected "이름 + 한 글자" "fix:$rep:impl-q 끝"
+rejected "이름 + 공백 + 짧은 문구" "fix:$rep:impl-q   끝남 ok"
+accepted "이름 + 충분한 문구" "fix:$rep:impl-q 충분히 긴 문구 끝남"
+rejected "제어 문자(\\037)" "$(printf 'fix:%s:impl-q 제어\037문자 문구 끝남' "$rep")"
+rejected "제어 문자(\\033)" "$(printf 'fix:%s:impl-q 제어\033문자 문구 끝남' "$rep")"
+r0="$(wc -l < "$LEDGER")"
+"$BIN/agent-dispatch" impl-q "$order" "$SB/out/o1.md" 30 요지 --owner "" >/dev/null 2>&1; check "빈 owner 거부" 5 "$?"
+check "빈 owner 는 행 안 만듦" "$r0" "$(wc -l < "$LEDGER")"
 finish
