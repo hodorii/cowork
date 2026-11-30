@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # agent-dispatch — 지시서 파일을 팬에 넘기고, 받았는지 확인하고, 대장에 적는다 (herdr).
 # usage: agent-dispatch <대상 이름|팬> <지시서 파일> <기대 산출물> <기한 분> "<요지>" [--owner <이름>]
-#   기대 산출물: 파일 경로, 또는 grep:<파일>:<정규식> (보고함에 올라올 줄)
+#   기대 산출물: 파일 경로, grep:<파일>:<정규식>, 또는 fix:<파일>:<문구(6자 이상, 고정 문자열)> (보고함에 올라올 줄)
+#   괄호·점 같은 문자가 든 문구는 fix: 로 쓴다. 산출물 칸이 잘못이면 지시를 보내기 전에 거부한다(종료 코드 5).
 set -euo pipefail
 
 STATE_DIR="${COWORK_STATE_DIR:-$HOME/.agents/cowork/state}"
 LEDGER="$STATE_DIR/ledger.tsv"
+LEDGER_LOCK="$STATE_DIR/ledger.lock"
 START_WAIT_SEC=20
 
 die() { echo "agent-dispatch: $*" >&2; exit "${2:-1}"; }
@@ -18,7 +20,27 @@ owner="${COWORK_OWNER:-pm}"
 
 [ -s "$order" ] || die "지시서가 없거나 비었다: $order"
 order="$(readlink -f "$order")"
-case "$artifact" in grep:*|/*) ;; *) artifact="$(readlink -m "$artifact")" ;; esac
+case "$artifact" in grep:*|fix:*|/*) ;; *) artifact="$(readlink -m "$artifact")" ;; esac
+
+validate_artifact() {
+  local mode body file phrase rc
+  case "$artifact" in
+    grep:*|fix:*)
+      mode="${artifact%%:*}"; body="${artifact#*:}"; file="${body%%:*}"; phrase="${body#*:}"
+      [ "$body" != "$file" ] && [ -n "$phrase" ] || die "산출물 형식은 $mode:<파일>:<패턴> 이다: $artifact" 5
+      [ -f "$file" ] || die "산출물 칸의 파일이 없다: $file" 5
+      if [ "$mode" = fix ]; then
+        [ "${#phrase}" -ge 6 ] || die "fix: 문구는 6자 이상이어야 한다(짧으면 다른 줄과 겹친다): $phrase" 5
+      else
+        rc=0; grep -E -e "$phrase" /dev/null 2>/dev/null || rc=$?
+        [ "$rc" -le 1 ] || die "grep: 정규식이 컴파일되지 않는다. 문구 그대로 찾으려면 fix:<파일>:<문구> 를 쓴다: $phrase" 5
+        case "$phrase" in *"("*) case "$phrase" in *"|"*) ;; *) die "grep: 정규식의 ( 는 그룹이라 문구 속 괄호와 맞지 않는다. 문구 그대로 찾으려면 fix:<파일>:<문구> 를 쓴다: $phrase" 5 ;; esac ;; esac
+      fi ;;
+    *) [ -d "$(dirname "$artifact")" ] || die "산출물 경로의 부모 폴더가 없다(문구는 fix: 로 적는다): $artifact" 5
+       case "${artifact##*/}" in ?*.?*) ;; *) die "산출물 경로에 확장자가 없다(문구는 fix: 로 적는다): $artifact" 5 ;; esac ;;
+  esac
+}
+validate_artifact
 
 status_of() { herdr agent get "$1" 2>/dev/null | jq -r '.result.agent.agent_status // "gone"'; }
 seq_of()    { herdr agent get "$1" 2>/dev/null | jq -r '.result.agent.state_change_seq // 0'; }
@@ -42,11 +64,16 @@ for attempt in 1 2; do
 done
 
 mkdir -p "$STATE_DIR"
-id="$(date +%m%d-%H%M%S)"
 now="$(date +%s)"
 state=open; [ "$accepted" = 1 ] || state=unaccepted
-printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-  "$id" "$now" "$owner" "$target" "$order" "$artifact" "$((now + due_min * 60))" "$state" >> "$LEDGER"
+# ID 는 초 단위라 같은 초의 지시와 겹치므로 잠금 안에서 중복을 확인하고 덧붙인다
+{
+  flock -w 10 9 || die "원장 잠금을 못 얻었다: $LEDGER_LOCK"
+  base="$(date +%m%d-%H%M%S)"; id="$base"; n=1
+  while cut -f1 "$LEDGER" 2>/dev/null | grep -qxF -- "$id"; do n=$((n + 1)); id="$base-$n"; done
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$id" "$now" "$owner" "$target" "$order" "$artifact" "$((now + due_min * 60))" "$state" >> "$LEDGER"
+} 9>"$LEDGER_LOCK"
 
 if [ "$accepted" = 1 ]; then
   echo "접수 확인: $target ($id), 산출물 $artifact, 기한 ${due_min}분"

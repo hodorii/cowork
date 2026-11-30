@@ -13,6 +13,7 @@ exit 0
 F
 chmod +x "$SB/fakebin/herdr"; export PATH="$SB/fakebin:$PATH" HERDR_ENV=1
 LEDGER="$COWORK_STATE_DIR/ledger.tsv"; PROMPTS="$COWORK_STATE_DIR/prompts.log"
+: > "$LEDGER"; : > "$PROMPTS"
 order="$SB/order.md"; echo 지시 > "$order"
 rep="$SB/out/20261130-진행-한줄보고.md"; echo "- 10:00 impl-q: 작업" > "$rep"
 
@@ -20,11 +21,11 @@ dispatch() { "$BIN/agent-dispatch" impl-q "$order" "$1" 30 요지 >/dev/null 2>&
 rejected() { # 설명 산출물
   dispatch "$2"; rc=$?
   check "$1: 비0 종료" 1 "$([ "$rc" -ne 0 ] && echo 1 || echo 0)"
-  check "$1: 원장에 행 없음" 0 "$(lines=$(wc -l < "$LEDGER" 2>/dev/null || echo 0); echo "$lines")"
-  check "$1: 지시 안 나감" 0 "$(wc -l < "$PROMPTS" 2>/dev/null || echo 0)"
+  check "$1: 원장에 행 없음" 0 "$(lines=$(wc -l < "$LEDGER"); echo "$lines")"
+  check "$1: 지시 안 나감" 0 "$(wc -l < "$PROMPTS")"
 }
 accepted() {
-  before="$(wc -l < "$LEDGER" 2>/dev/null || echo 0)"
+  before="$(wc -l < "$LEDGER")"
   dispatch "$2"; rc=$?
   check "$1: 통과" 0 "$rc"
   check "$1: 원장에 1행" "$((before + 1))" "$(wc -l < "$LEDGER")"
