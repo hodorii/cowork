@@ -24,16 +24,16 @@ F
 }
 row() { printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$@"; }
 count() { grep -cE "$1" "$EV"; }
-setup() { new_sandbox; mkdir -p "$SB/lead"; EV="$COWORK_STATE_DIR/events.log"; LEDGER="$COWORK_STATE_DIR/ledger.tsv"; now="$(date +%s)"
+setup() { new_sandbox; export COWORK_NOART_SEC="$T_NOART_SEC" COWORK_NOART_GRACE_SEC="$T_NOART_GRACE" COWORK_STALL_SEC="$T_STALL_SEC" COWORK_STALL_GRACE_SEC="$T_STALL_GRACE" COWORK_SCREEN_READ_SEC="$T_READ" COWORK_REMIND_SEC="$T_REMIND"; mkdir -p "$SB/lead"; EV="$COWORK_STATE_DIR/events.log"; LEDGER="$COWORK_STATE_DIR/ledger.tsv"; now="$(date +%s)"
   printf '%s\n' "$@" > "$COWORK_STATE_DIR/agents.conf"; fake_herdr; }
 state_of() { awk -F'\t' -v i="$1" '$1==i{print $8}' "$LEDGER"; }
-start() { "$BIN/agent-bus-watch" --lead lead="$SB/lead" --interval 1 & WP=$!; }
+start() { export COWORK_NOART_SEC="$T_NOART_SEC" COWORK_NOART_GRACE_SEC="$T_NOART_GRACE" COWORK_STALL_SEC="$T_STALL_SEC" COWORK_STALL_GRACE_SEC="$T_STALL_GRACE" COWORK_SCREEN_READ_SEC="$T_READ" COWORK_REMIND_SEC="$T_REMIND"; "$BIN/agent-bus-watch" --lead lead="$SB/lead" --interval 1 & WP=$!; }
 stop() { kill "$WP" 2>/dev/null; wait "$WP" 2>/dev/null; }
-export COWORK_NOART_SEC=2 COWORK_NOART_GRACE_SEC=4
+T_NOART_SEC=2; T_NOART_GRACE=4; T_STALL_SEC=3; T_STALL_GRACE=99999; T_READ=0; T_REMIND=99999
 
 # T5: 대상 idle → 유예(4초) 동안은 조용하고, 지나면 확정 NOART 한 번. 이후 재알림은 REMIND 간격으로만
 setup impl-q:p1:idle
-export COWORK_REMIND_SEC=5
+T_REMIND=5
 row n1 "$((now - 100))" pm impl-q "$SB/o.md" "$SB/out/n1.md" "$((now+3600))" open > "$LEDGER"
 start; sleep 4.5
 check "T5 유예 중에는 NOART 가 없다" 0 "$(count 'NOART\[pm\] n1 ')"
@@ -48,7 +48,7 @@ stop
 
 # 확인 중에 신호(working 복귀)가 오면 감시중으로 돌아가 확정하지 않는다
 setup impl-q:p1:idle
-export COWORK_REMIND_SEC=99999
+T_REMIND=99999
 row n2 "$((now - 100))" pm impl-q "$SB/o.md" "$SB/out/n2.md" "$((now+3600))" open > "$LEDGER"
 start; sleep 3.5; echo working > "$COWORK_STATE_DIR/status.impl-q"; sleep 8
 check "복귀: working 이 되면 확정하지 않음" 0 "$(count 'NOART\[pm\] n2 ')"
@@ -57,12 +57,12 @@ stop
 
 # T9: 확인 중에 감시를 재시작해도 확정 시각이 늦춰지지 않는다
 setup impl-q:p1:idle
-export COWORK_NOART_GRACE_SEC=8
+T_NOART_GRACE=8
 row n3 "$((now - 100))" pm impl-q "$SB/o.md" "$SB/out/n3.md" "$((now+3600))" open > "$LEDGER"
 start; sleep 4; stop; sleep 1; start; sleep 7.5
 check "T9 재시작해도 원래 시각(약 10초)에 확정" 1 "$(count 'NOART\[pm\] n3 ')"
 stop
-export COWORK_NOART_GRACE_SEC=4
+T_NOART_GRACE=4
 
 # T8: GONE·BLOCKED 는 유예 없이 즉시
 setup impl-x:p7:idle impl-b:p8:idle
@@ -82,7 +82,7 @@ check "기한이 지난 지시에 NOART 가 따로 또 오지 않음" 0 "$(count
 stop
 
 # T6: working 인데 화면·보고가 무변화 → STALL 확정(상한 3×STALL_SEC). 숫자·시간만 바뀌는 화면은 진행이 아니다
-export COWORK_STALL_SEC=3 COWORK_STALL_GRACE_SEC=3 COWORK_SCREEN_READ_SEC=1
+T_STALL_GRACE=3; T_READ=1
 stall_case() { # 이름 화면 갱신 방식 기대(조용|확정)
   setup impl-w:p9:working
   echo "$2" > "$COWORK_STATE_DIR/screen.impl-w"
@@ -133,7 +133,7 @@ stop; wait 2>/dev/null
 
 # 화면 읽기는 후보일 때만, 대상당 1회/분 이하
 setup impl-w:p9:working
-export COWORK_SCREEN_READ_SEC=60
+T_READ=60
 echo "멈춘 화면" > "$COWORK_STATE_DIR/screen.impl-w"
 row rr "$(date +%s)" pm impl-w "$SB/o.md" "$SB/out/rr.md" "$((now+3600))" open > "$LEDGER"
 start; sleep 9; stop
