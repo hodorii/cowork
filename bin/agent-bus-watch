@@ -390,7 +390,8 @@ while true; do
             fi
           fi ;;
         open|unaccepted) ;;
-        *) alarm_del "$id|AL"; alarm_del "$id|PN"; alarm_del "$id|PS"; alarm_del "$id|AS" ;;
+        *) # 끝난 행의 기록은 지운다(행이 수천 개라 있을 때만 함수를 부른다)
+           [ -z "${ALARM[$id|AL]+x}${ALARM[$id|PN]+x}${ALARM[$id|PS]+x}${ALARM[$id|AS]+x}" ] || { alarm_del "$id|AL"; alarm_del "$id|PN"; alarm_del "$id|PS"; alarm_del "$id|AS"; } ;;
       esac
       [ "$state" = "$old_state" ] || printf '%s\t%s\t%s\t%s\n' "$id" "$ts" "$old_state" "$state" >> "$PEND_CH"
     done < "$LEDGER"
