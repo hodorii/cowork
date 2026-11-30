@@ -6,7 +6,8 @@ mkdir -p "$SB/fakebin" "$SB/out"
 cat > "$SB/fakebin/herdr" <<'F'
 #!/usr/bin/env bash
 case "$1 $2" in
-  "agent get") echo '{"result":{"agent":{"agent_status":"working","state_change_seq":1}}}' ;;
+  "agent get") nm=""; [ -s "$COWORK_STATE_DIR/fake-name" ] && nm="$(cat "$COWORK_STATE_DIR/fake-name")"
+    echo '{"result":{"agent":{"agent_status":"working","state_change_seq":1'"${nm:+,\"name\":\"$nm\"}"'}}}' ;;
   "agent prompt") echo "$4" >> "$COWORK_STATE_DIR/prompts.log" ;;
 esac
 exit 0
@@ -30,25 +31,27 @@ row c1 "$now" pm impl-q "$order" "$SB/out/c1.md" "$((now+3600))" open >> "$LEDGE
 row c2 "$now" pm impl-q "$order" "$SB/out/c2.md" "$((now+3600))" noart >> "$LEDGER"
 row c3 "$now" review-ncp-lead impl-r "$order" "$SB/out/c3.md" "$((now+3600))" open >> "$LEDGER"
 row c4 "$now" pm impl-q "$order" "$SB/out/c4.md" "$((now+3600))" done >> "$LEDGER"
-COWORK_OWNER=pm "$BIN/agent-dispatch" --cancel c1 "범위 변경으로 취소" >/dev/null 2>&1; check "owner 가 취소: 성공" 0 $?
+COWORK_OWNER=pm "$BIN/agent-dispatch" --cancel c1 "범위 변경으로 취소" --target impl-q >/dev/null 2>&1; check "owner 가 취소: 성공" 0 $?
 check "취소된 행 상태" cancelled "$(state_of c1)"
 check "CANCEL 사건 한 줄" 1 "$(grep -c 'CANCEL\[pm\] c1 impl-q 범위 변경으로 취소' "$EVL")"
-COWORK_OWNER=pm "$BIN/agent-dispatch" --cancel c3 "남의 지시" >/dev/null 2>&1; check "owner 불일치: 거부" 1 "$([ $? -ne 0 ] && echo 1 || echo 0)"
+COWORK_OWNER=pm "$BIN/agent-dispatch" --cancel c3 "남의 지시" --target impl-r >/dev/null 2>&1; check "owner 불일치: 거부" 1 "$([ $? -ne 0 ] && echo 1 || echo 0)"
 check "거부되면 상태 그대로" open "$(state_of c3)"
-env -u COWORK_OWNER "$BIN/agent-dispatch" --cancel c3 "신원 없음" >/dev/null 2>&1; check "신원(COWORK_OWNER·--as) 없으면 거부" 1 "$([ $? -ne 0 ] && echo 1 || echo 0)"
+env -u COWORK_OWNER "$BIN/agent-dispatch" --cancel c3 "신원 없음" --target impl-r >/dev/null 2>&1; check "신원(COWORK_OWNER·--as) 없으면 거부" 1 "$([ $? -ne 0 ] && echo 1 || echo 0)"
 check "신원 없으면 상태 그대로" open "$(state_of c3)"
-env -u COWORK_OWNER "$BIN/agent-dispatch" --cancel c3 "사람이 정리" --as review-ncp-lead >/dev/null 2>&1; check "--as 로 owner 를 명시하면 성공" 0 $?
+env -u COWORK_OWNER "$BIN/agent-dispatch" --cancel c3 "사람이 정리" --target impl-r --as review-ncp-lead >/dev/null 2>&1; check "--as 로 owner 를 명시하면 성공" 0 $?
 check "--as 로 취소됨" cancelled "$(state_of c3)"
-env -u COWORK_OWNER "$BIN/agent-dispatch" --cancel c2 "사람 직권" --as human >/dev/null 2>&1; check "--as human 은 어떤 행도 취소" 0 $?
+env -u COWORK_OWNER "$BIN/agent-dispatch" --cancel c2 "사람 직권" --target impl-q --as human >/dev/null 2>&1; check "TTY 가 없으면 --as human 거부" 1 "$([ $? -ne 0 ] && echo 1 || echo 0)"
+check "거부되면 상태 그대로" noart "$(state_of c2)"
+env -u COWORK_OWNER COWORK_HUMAN_CANCEL=1 "$BIN/agent-dispatch" --cancel c2 "사람 직권" --target impl-q --as human >/dev/null 2>&1; check "COWORK_HUMAN_CANCEL=1 이면 --as human 허용" 0 $?
 check "human 취소 상태" cancelled "$(state_of c2)"
 check "human 취소 사건에 취소한 쪽 표기" 1 "$(grep -c 'CANCEL\[pm\] c2 .*(human)' "$EVL")"
-COWORK_OWNER=pm "$BIN/agent-dispatch" --cancel c4 "끝난 행" >/dev/null 2>&1; check "이미 끝난 행은 거부" 1 "$([ $? -ne 0 ] && echo 1 || echo 0)"
+COWORK_OWNER=pm "$BIN/agent-dispatch" --cancel c4 "끝난 행" --target impl-q >/dev/null 2>&1; check "이미 끝난 행은 거부" 1 "$([ $? -ne 0 ] && echo 1 || echo 0)"
 COWORK_OWNER=pm "$BIN/agent-dispatch" --cancel nope "없는 ID" >/dev/null 2>&1; check "없는 ID 는 거부" 1 "$([ $? -ne 0 ] && echo 1 || echo 0)"
 COWORK_OWNER=pm "$BIN/agent-dispatch" --cancel c4 >/dev/null 2>&1; check "사유 없으면 거부" 1 "$([ $? -ne 0 ] && echo 1 || echo 0)"
 # 잠금이 걸려 있으면 바꾸지 않고 실패한다
 row c5 "$now" pm impl-q "$order" "$SB/out/c5.md" "$((now+3600))" open >> "$LEDGER"
 flock "$COWORK_STATE_DIR/ledger.lock" sleep 4 & holder=$!; sleep 0.3
-COWORK_LOCK_WAIT_SEC=1 COWORK_OWNER=pm "$BIN/agent-dispatch" --cancel c5 "잠금 중" >/dev/null 2>&1; check "잠금 중 취소는 실패" 1 "$([ $? -ne 0 ] && echo 1 || echo 0)"
+COWORK_LOCK_WAIT_SEC=1 COWORK_OWNER=pm "$BIN/agent-dispatch" --cancel c5 "잠금 중" --target impl-q >/dev/null 2>&1; check "잠금 중 취소는 실패" 1 "$([ $? -ne 0 ] && echo 1 || echo 0)"
 check "잠금 실패면 상태 그대로" open "$(state_of c5)"
 wait "$holder" 2>/dev/null
 
@@ -71,4 +74,33 @@ COWORK_OWNER=pm "$BIN/agent-dispatch" impl-q "$order" "grep:$rep:어제 정리 �
 check "grep: 지시 전 줄 있으면 거부" 1 "$([ $? -ne 0 ] && echo 1 || echo 0)"
 check "거부되면 행 안 만듦" "$rows0" "$(wc -l < "$LEDGER")"
 COWORK_OWNER=pm "$BIN/agent-dispatch" impl-q "$order" "grep:$rep:오늘 새 문구 끝남" 30 요지 >/dev/null 2>&1; check "grep: 지시 전 줄 없으면 통과" 0 $?
+
+# I3: --target 일치, supersede 는 같은 대상, 사유 필수
+row t1 "$now" pm impl-q "$order" "$SB/out/t1.md" "$((now+3600))" open >> "$LEDGER"
+COWORK_OWNER=pm "$BIN/agent-dispatch" --cancel t1 "대상 틀림" --target impl-z >/dev/null 2>&1; check "--target 불일치는 거부" 1 "$([ $? -ne 0 ] && echo 1 || echo 0)"
+check "--target 불일치면 상태 그대로" open "$(state_of t1)"
+COWORK_OWNER=pm "$BIN/agent-dispatch" --cancel t1 "대상 없음" >/dev/null 2>&1; check "--target 없으면 거부" 1 "$([ $? -ne 0 ] && echo 1 || echo 0)"
+env -u COWORK_OWNER COWORK_HUMAN_CANCEL=1 "$BIN/agent-dispatch" --cancel t1 "" --target impl-q --as human >/dev/null 2>&1; check "human 취소는 사유 필수" 1 "$([ $? -ne 0 ] && echo 1 || echo 0)"
+row t2 "$now" pm impl-r "$order" "$SB/out/t2.md" "$((now+3600))" open >> "$LEDGER"
+COWORK_OWNER=pm "$BIN/agent-dispatch" impl-q "$order" "$SB/out/t2b.md" 30 요지 --supersede t2 >/dev/null 2>&1; check "다른 대상의 supersede 는 거부" 1 "$([ $? -ne 0 ] && echo 1 || echo 0)"
+check "다른 대상이면 옛 행 그대로" open "$(state_of t2)"
+if command -v script >/dev/null; then
+  env -u COWORK_OWNER script -qec "$BIN/agent-dispatch --cancel t1 '터미널에서 사람이' --target impl-q --as human" /dev/null >/dev/null 2>&1
+  check "TTY 에서는 --as human 허용" cancelled "$(state_of t1)"
+  check "TTY human 취소도 (human) 표시" 1 "$(grep -c 'CANCEL\[pm\] t1 .*(human)' "$EVL")"
+fi
+
+# C1: owner 기본값은 COWORK_OWNER → 호출 팬 이름 → pm
+echo impl-me > "$COWORK_STATE_DIR/fake-name"
+env -u COWORK_OWNER HERDR_PANE_ID=p7 "$BIN/agent-dispatch" impl-q "$order" "$SB/out/o1.md" 30 요지 >/dev/null 2>&1
+check "owner 기본값이 호출 팬 이름" impl-me "$(tail -1 "$LEDGER" | cut -f3)"
+COWORK_OWNER=pm HERDR_PANE_ID=p7 "$BIN/agent-dispatch" impl-q "$order" "$SB/out/o2.md" 30 요지 >/dev/null 2>&1
+check "COWORK_OWNER 가 팬 이름보다 우선" pm "$(tail -1 "$LEDGER" | cut -f3)"
+rm -f "$COWORK_STATE_DIR/fake-name"
+env -u COWORK_OWNER HERDR_PANE_ID=p7 "$BIN/agent-dispatch" impl-q "$order" "$SB/out/o3.md" 30 요지 >/dev/null 2>&1
+check "팬 이름을 못 얻으면 pm" pm "$(tail -1 "$LEDGER" | cut -f3)"
+echo impl-me > "$COWORK_STATE_DIR/fake-name"; row o9 "$now" impl-me impl-q "$order" "$SB/out/o9.md" "$((now+3600))" open >> "$LEDGER"
+env -u COWORK_OWNER HERDR_PANE_ID=p7 "$BIN/agent-dispatch" --cancel o9 "팬 이름이 신원" --target impl-q >/dev/null 2>&1
+check "--cancel 신원도 팬 이름" cancelled "$(state_of o9)"
+rm -f "$COWORK_STATE_DIR/fake-name"
 finish

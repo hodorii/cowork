@@ -17,8 +17,8 @@ printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "impl-q/old" "$((now - 100))" impl-q old "
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "impl-q/fresh" "$now" impl-q fresh "$SB/nofile.log" 3600 active >> "$TSV"
 "$BIN/agent-bus-watch" --lead lead="$SB/lead" --interval 1 & wp=$!
 sleep 3
-check "무변화면 STALL 한 번" 1 "$(grep -c 'STALL\[impl-q\] longrun mig ' "$EV")"
-check "형식" 1 "$(grep -cE 'STALL\[impl-q\] longrun mig [0-9]+분째 진행 파일 무변화: '"$prog" "$EV")"
+check "무변화면 STALL 한 번" 1 "$(grep -c 'STALL longrun mig ' "$EV")"
+check "형식" 1 "$(grep -cE 'STALL longrun mig [0-9]+분째 진행 파일 무변화: '"$prog" "$EV")"
 sleep 3
 check "다시 안 냄" 1 "$(grep -c 'longrun mig ' "$EV")"
 check "done 행은 안 냄" 0 "$(grep -c 'longrun old' "$EV")"
