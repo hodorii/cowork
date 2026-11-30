@@ -80,7 +80,7 @@ unset COWORK_STALL_SEC COWORK_NOART_SEC
 new_sandbox; mkdir -p "$SB/lead" "$SB/fakebin"
 cat > "$SB/fakebin/herdr" <<'F'
 #!/usr/bin/env bash
-[ "$1 $2" = "agent list" ] && echo '{"result":{"agents":[{"name":"impl-q","pane_id":"p1","agent_status":"working"},{"name":"impl-m","pane_id":"p2","agent_status":"working"},{"name":"impl-n","pane_id":"p4","agent_status":"working"}]}}'
+[ "$1 $2" = "agent list" ] && echo '{"result":{"agents":[{"name":"impl-q","pane_id":"p1","agent_status":"working"},{"name":"impl-m","pane_id":"p2","agent_status":"working"},{"name":"impl-n","pane_id":"p4","agent_status":"working"},{"name":"impl-p","pane_id":"p5","agent_status":"working"}]}}'
 exit 0
 F
 chmod +x "$SB/fakebin/herdr"; export PATH="$SB/fakebin:$PATH"
@@ -89,10 +89,13 @@ prog="$SB/p.log"; echo x > "$prog"; touch -d '@'"$((now - 100))" "$prog"
 row lr1 "$now" review-ncp-lead impl-q "$SB/o.md" "$SB/out/lr1.md" "$((now+3600))" open > "$LEDGER"
 row lr2 "$((now - 5000))" pm impl-n "$SB/o.md" "$SB/out/lr2.md" "$((now+3600))" late >> "$LEDGER"
 row lr3 "$((now - 300))" review-ncp-lead impl-n "$SB/o.md" "$SB/out/lr3.md" "$((now+3600))" open >> "$LEDGER"
+row lr5 "$((now - 900))" pm impl-p "$SB/o.md" "$SB/out/lr5.md" "$((now+3600))" open >> "$LEDGER"
+row lr6 "$((now - 200))" review-adv-lead impl-p "$SB/o.md" "$SB/out/lr6.md" "$((now+3600))" open >> "$LEDGER"
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "impl-p/migP" "$((now - 100))" impl-p migP "$prog" 3 active > "$COWORK_STATE_DIR/longrun3.tmp"
 row lr4 "$((now - 100))" pm impl-n "$SB/o.md" "$SB/out/lr4.md" "$((now+3600))" late >> "$LEDGER"
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "impl-n/migN" "$((now - 100))" impl-n migN "$prog" 3 active > "$COWORK_STATE_DIR/longrun2.tmp"
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "impl-q/mig" "$((now - 100))" impl-q mig "$prog" 3 active > "$COWORK_STATE_DIR/longrun.tsv"
-cat "$COWORK_STATE_DIR/longrun2.tmp" >> "$COWORK_STATE_DIR/longrun.tsv"
+cat "$COWORK_STATE_DIR/longrun2.tmp" "$COWORK_STATE_DIR/longrun3.tmp" >> "$COWORK_STATE_DIR/longrun.tsv"
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "impl-m/mig" "$((now - 100))" impl-m mig "$prog" 3 active >> "$COWORK_STATE_DIR/longrun.tsv"
 "$BIN/agent-bus-watch" --lead lead="$SB/lead" --interval 1 & wp=$!
 sleep 4
@@ -100,6 +103,7 @@ kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null
 check "longrun STALL 은 지시자(owner) 태그" 1 "$(grep -c 'STALL\[review-ncp-lead\] longrun mig ' "$EV")"
 check "지시 행이 없는 작업자의 longrun STALL 은 태그 없음" 1 "$(grep -cE '^[0-9-]+ [0-9:]+ STALL longrun mig ' "$EV")"
 check "여러 행이면 open 우선(pm 의 late 가 더 최신이어도) 최신 open 행의 owner" 1 "$(grep -c 'STALL\[review-ncp-lead\] longrun migN ' "$EV")"
+check "같은 open 끼리는 가장 최신(ts) 행의 owner" 1 "$(grep -c 'STALL\[review-adv-lead\] longrun migP ' "$EV")"
 check "late 행의 owner 는 쓰지 않음" 0 "$(grep -c 'STALL\[pm\] longrun migN ' "$EV")"
 check "작업자 이름 태그는 쓰지 않음" 0 "$(grep -cE 'STALL\[impl-(q|m)\] longrun' "$EV")"
 timeout 2 "$BIN/agent-events" review-ncp-lead --next >/dev/null; timeout 2 "$BIN/agent-events" pm --next >/dev/null
