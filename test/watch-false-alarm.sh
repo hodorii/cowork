@@ -29,19 +29,28 @@ row f4 "$now" pm impl-q "$SB/o.md" "fix:$rep:끝(a)" "$((now+3600))" open >> "$L
 row f5 "$now" pm impl-q "$SB/o.md" "fix:$rep:공통문구 완료 보고" "$((now+3600))" open >> "$LEDGER"
 row f6 "$now" pm impl-q "$SB/o.md" "fix:$rep:복창 문구 끝났음" "$((now+3600))" open >> "$LEDGER"
 row f7 "$now" pm impl-r "$SB/o.md" "fix:$rep:날짜 접두 문구 끝남" "$((now+3600))" open >> "$LEDGER"
+res="$SB/lead/result-notes.md"; : > "$res"
+row g1 "$now" pm impl-q "$SB/o.md" "fix:$res:결과 파일 문구 완료" "$((now+3600))" open >> "$LEDGER"
+row g2 "$now" pm w9:p60 "$SB/o.md" "fix:$rep:팬 ID 대상 문구 완료" "$((now+3600))" open >> "$LEDGER"
+row g3 "$now" pm impl-q "$SB/o.md" "fix:$SB/lead/big-진행-한줄보고.md:큰 파일 문구 끝남" "$((now+3600))" open >> "$LEDGER"
+{ echo "- 10:00 impl-q: 큰 파일 문구 끝남"; seq 1 60000; } > "$SB/lead/big-진행-한줄보고.md"
 row f8 "$((now+60))" pm impl-q "$SB/o.md" "fix:$rep:$phrase" "$((now+3600))" open >> "$LEDGER"
 "$BIN/agent-bus-watch" --lead lead="$SB/lead" --interval 1 & wp=$!
 sleep 2
 { echo "- 10:00 impl-q: $phrase"; echo "- 10:01 impl-z: 공통문구 완료 보고"; echo "- 10:02 impl-q: 끝(a)"; echo "- 10:03 lead: impl-q 에게 '복창 문구 끝났음' 이라 쓰라고 지시함"; echo "- 11-30 10:04 impl-r: 날짜 접두 문구 끝남"; } >> "$rep"
+echo "결과 파일 문구 완료" >> "$res"; echo "- 10:05 x: 팬 ID 대상 문구 완료" >> "$rep"
 sleep 4
+check "T1 결과 파일은 대상 이름 없이 문구+mtime 으로 인정" done "$(state_of g1)"
+check "T1 팬 ID 대상은 이름 조건 면제" done "$(state_of g2)"
+check "T1 큰 보고함에서도 인정(SIGPIPE 없음)" done "$(state_of g3)"
 check "T1 fix: 문구 DONE" done "$(state_of f1)"
 check "T1 DONE 사건 1회" 1 "$(grep -c 'DONE\[pm\] f1 ' "$EV")"
 check "T1 같은 문구 grep: 는 정규식 그룹이라 안 맞음(기존 동작 유지)" open "$(state_of f2)"
 check "T1 다른 문구는 안 맞음" open "$(state_of f3)"
 check "T1 6자 미만 문구는 인정 안 함" open "$(state_of f4)"
 check "T1 대상 이름 없는 줄은 인정 안 함" open "$(state_of f5)"
-check "T1 복창 줄(작성자 자리 아님)은 인정 안 함" open "$(state_of f6)"
-check "T1 날짜 접두가 붙은 작성자 줄은 인정" done "$(state_of f7)"
+check "T1 대상 이름은 줄 어디든 인정" done "$(state_of f6)"
+check "T1 날짜 접두가 붙은 줄도 인정" done "$(state_of f7)"
 check "T1 지시(ts) 뒤에 바뀌지 않은 파일은 인정 안 함" open "$(state_of f8)"
 check "T1 STALL·NOART 0" 0 "$(grep -cE 'STALL\[pm\] f1|NOART\[pm\] f1' "$EV")"
 echo "- 10:03 impl-q: 공통문구 완료 보고" >> "$rep"; sleep 3
@@ -88,7 +97,32 @@ sleep 0.5
 "$BIN/agent-bus-watch" --lead lead="$SB/lead" --interval 1 & wp=$!
 touch "$SB/out/lk.md"; sleep 3
 check "잠금 중에는 원장이 안 바뀜" open "$(state_of lk1)"
-wait "$holder" 2>/dev/null; sleep 3
+check "잠금 중에는 사건도 안 냄" 0 "$(grep -c 'DONE\[pm\] lk1 ' "$EV")"
+wait "$holder" 2>/dev/null; sleep 4
 check "잠금이 풀리면 반영" done "$(state_of lk1)"
+check "사건은 반영 뒤 한 번만" 1 "$(grep -c 'DONE\[pm\] lk1 ' "$EV")"
+kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null
+
+# C2: 예약만 되고 접수가 확인되지 않은 행
+new_sandbox; mkdir -p "$SB/lead" "$SB/fb2"
+cat > "$SB/fakebin/herdr" <<'F'
+#!/usr/bin/env bash
+if [ "$1 $2" = "agent list" ]; then
+  st=idle; [ -e "$COWORK_STATE_DIR/go-working" ] && st=working
+  echo '{"result":{"agents":[{"name":"impl-q","pane_id":"p1","agent_status":"'$st'"},{"name":"impl-w","pane_id":"p3","agent_status":"working"}]}}'
+fi
+exit 0
+F
+EV="$COWORK_STATE_DIR/events.log"; LEDGER="$COWORK_STATE_DIR/ledger.tsv"
+now="$(date +%s)"
+row u1 "$now" pm impl-q "$SB/o.md" "$SB/out/u1.md" "$((now+3600))" unaccepted > "$LEDGER"
+row u2 "$((now-700))" pm impl-w "$SB/o.md" "$SB/out/u2.md" "$((now+3600))" unaccepted >> "$LEDGER"
+"$BIN/agent-bus-watch" --lead lead="$SB/lead" --interval 1 & wp=$!
+sleep 3
+check "C2 상태 전이를 못 봤으면 open 으로 안 올림" unaccepted "$(state_of u1)"
+check "C2 10분 넘은 예약은 대상이 working 이어도 open 으로 안 올림" unaccepted "$(state_of u2)"
+check "C2 10분 넘은 예약은 UNACCEPTED 경보" 1 "$(grep -c 'UNACCEPTED\[pm\] u2 ' "$EV")"
+touch "$COWORK_STATE_DIR/go-working"; sleep 3
+check "C2 지시 뒤 working 전이를 보면 open" open "$(state_of u1)"
 kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null
 finish

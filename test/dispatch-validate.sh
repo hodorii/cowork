@@ -7,7 +7,7 @@ cat > "$SB/fakebin/herdr" <<'F'
 #!/usr/bin/env bash
 case "$1 $2" in
   "agent get") echo '{"result":{"agent":{"agent_status":"working","state_change_seq":1}}}' ;;
-  "agent prompt") echo prompt >> "$COWORK_STATE_DIR/prompts.log" ;;
+  "agent prompt") [ -e "$COWORK_STATE_DIR/prompt-fail" ] && exit 1; echo prompt >> "$COWORK_STATE_DIR/prompts.log" ;;
 esac
 exit 0
 F
@@ -30,6 +30,7 @@ accepted() {
   dispatch "$2"; rc=$?
   check "$1: 통과" 0 "$rc"
   check "$1: 원장에 1행" "$((before + 1))" "$(wc -l < "$LEDGER")"
+  check "$1: 접수 뒤 상태는 open" open "$(tail -1 "$LEDGER" | cut -f8)"
 }
 
 # T1b: 문구가 산출물 칸에 들어간 지시(11-27 사례)
@@ -55,7 +56,7 @@ check "fix 산출물이 원장에 그대로 적힘" 1 "$(grep -c "fix:$rep:작�
 echo "- 09:00 impl-q: 어제 정리 끝 보고" >> "$rep"
 echo "- 09:30 lead: impl-q 가 곧 '복창만 된 문구 끝' 이라 쓸 것" >> "$rep"
 rejected "지시 전부터 같은 줄이 있음" "fix:$rep:어제 정리 끝 보고"
-accepted "복창 줄(작성자 자리가 아님)은 지시 전 줄로 안 침" "fix:$rep:복창만 된 문구 끝"
+rejected "줄 어디든 대상 이름이 있으면 지시 전 줄" "fix:$rep:복창만 된 문구 끝"
 accepted "교대 괄호 1" "grep:$rep:굿어스 답글 전송 (결과|막힘)"
 accepted "교대 괄호 2" "grep:$rep:impl-siren-rebase: .*(단계 2|빌드|시험).*(끝|완료|실패)"
 accepted "교대 괄호 3" "grep:$rep:통합 스택 내림 (끝|보류)"
@@ -76,4 +77,25 @@ sent="$(wc -l < "$PROMPTS")"; rows_after="$(wc -l < "$LEDGER")"
 check "잠금 실패: 비0 종료" 1 "$([ "$rc" -ne 0 ] && echo 1 || echo 0)"
 check "잠금 실패: 지시 안 나가거나 행이 있다" 1 "$([ "$sent" -eq 0 ] || [ "$rows_after" -gt "$rows_before" ] && echo 1 || echo 0)"
 wait "$holder" 2>/dev/null
+
+# 검토 2차 보완
+rejected "대괄호 문자 집합" "grep:$rep:[끝:미션자산]"
+accepted "이스케이프한 리터럴 대괄호" "grep:$rep:\\[끝\\] 보고 완료"
+accepted "범위 대괄호" "grep:$rep:단계 [0-9]+ 끝남"
+accepted "한 글자 리터럴 괄호 집합" "grep:$rep:함수 [(] 호출 끝"
+accepted "이스케이프한 리터럴 괄호" "grep:$rep:호출 \\(a\\) 끝남"
+rejected "문구가 경로로 통과(점 포함)" "v1.2 작업 끝남"
+accepted "알려진 확장자의 상대 경로" "report-result.md"
+r0="$(wc -l < "$LEDGER")"
+"$BIN/agent-dispatch" "$(printf 'impl-q\tx')" "$order" "$SB/out/t1.md" 30 요지 >/dev/null 2>&1; check "대상 이름에 탭: 거부" 1 "$([ $? -ne 0 ] && echo 1 || echo 0)"
+"$BIN/agent-dispatch" impl-q "$order" "$SB/out/t2.md" 30 요지 --owner "$(printf 'a\tb')" >/dev/null 2>&1; check "owner 에 탭: 거부" 1 "$([ $? -ne 0 ] && echo 1 || echo 0)"
+cp "$order" "$SB/order	tab.md"; "$BIN/agent-dispatch" impl-q "$SB/order	tab.md" "$SB/out/t3.md" 30 요지 >/dev/null 2>&1; check "지시서 경로에 탭: 거부" 1 "$([ $? -ne 0 ] && echo 1 || echo 0)"
+check "탭 거부는 행 안 만듦" "$r0" "$(wc -l < "$LEDGER")"
+# C2: 전송 실패면 예약 행을 지운다
+touch "$COWORK_STATE_DIR/prompt-fail"
+rows0="$(wc -l < "$LEDGER")"
+"$BIN/agent-dispatch" impl-q "$order" "$SB/out/pf.md" 30 요지 >/dev/null 2>&1; rc=$?
+check "전송 실패: 비0 종료" 1 "$([ "$rc" -ne 0 ] && echo 1 || echo 0)"
+check "전송 실패: 예약 행이 남지 않음" "$rows0" "$(wc -l < "$LEDGER")"
+rm -f "$COWORK_STATE_DIR/prompt-fail"
 finish
