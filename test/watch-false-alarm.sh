@@ -138,8 +138,10 @@ now="$(date +%s)"; row x1 "$((now - 5))" pm impl-q "$SB/o.md" "$SB/out/x1.md" "$
 touch "$SB/out/x1.md"
 flock "$COWORK_STATE_DIR/ledger.lock" bash -c "sleep 1; sed -i 's/unaccepted\$/open/' '$LEDGER'; sleep 3" & holder=$!
 sleep 0.3
+inode0="$(stat -c %i "$LEDGER")"
 "$BIN/agent-bus-watch" --lead lead="$SB/lead" --interval 1 & wp=$!
 sleep 8
+check "원장은 임시 파일 교체(mv)로 다시 쓴다(잠금 파일은 별도라 유지)" 1 "$([ "$(stat -c %i "$LEDGER")" != "$inode0" ] && echo 1 || echo 0)"
 check "반영 못 한 변경의 DONE 은 내지 않아 DONE 은 한 번" 1 "$(grep -c 'DONE\[pm\] x1 ' "$EV")"
 check "결국 done" done "$(state_of x1)"
 kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null; wait "$holder" 2>/dev/null
@@ -147,7 +149,7 @@ kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null; wait "$holder" 2>/dev/null
 # 재기록이 실패하면(awk 실패) 원장을 덮어쓰지 않고 사건도 안 낸다
 new_sandbox; mkdir -p "$SB/lead" "$SB/out" "$SB/awkfail"
 EV="$COWORK_STATE_DIR/events.log"; LEDGER="$COWORK_STATE_DIR/ledger.tsv"
-printf '#!/bin/sh\ncase "$*" in *NR==FNR*) exit 1 ;; esac\nexec /usr/bin/awk "$@"\n' > "$SB/awkfail/awk"; chmod +x "$SB/awkfail/awk"
+printf '#!/bin/sh\ncase "$*" in *NR==FNR*) echo 깨진줄; exit 1 ;; esac\nexec /usr/bin/awk "$@"\n' > "$SB/awkfail/awk"; chmod +x "$SB/awkfail/awk"
 now="$(date +%s)"; row y1 "$((now - 5))" pm impl-q "$SB/o.md" "$SB/out/y1.md" "$((now+3600))" open > "$LEDGER"; touch "$SB/out/y1.md"
 sum0="$(md5sum < "$LEDGER" | cut -d' ' -f1)"
 PATH="$SB/awkfail:$PATH" "$BIN/agent-bus-watch" --lead lead="$SB/lead" --interval 1 & wp=$!
