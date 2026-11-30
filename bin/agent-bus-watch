@@ -217,7 +217,7 @@ while true; do
                   for g1 in "${gfs[@]}"; do
                     [ -f "$g1" ] && [ "$(stat -c %Y "$g1")" -ge "$ts" ] || continue
                     if [ "$mode" = fix ]; then
-                      [ "${#gp}" -ge 6 ] && report_has_phrase_line "$g1" "$gp" "$target" && arrived=1
+                      report_phrase_is_specific "$gp" "$target" && report_has_phrase_line "$g1" "$gp" "$target" && arrived=1
                     else
                       grep -qE -e "$gp" "$g1" && arrived=1
                     fi

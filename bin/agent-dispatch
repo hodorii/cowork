@@ -21,9 +21,10 @@ die() { echo "agent-dispatch: $*" >&2; exit "${2:-1}"; }
 target="$1"; order="$2"; artifact="$3"; due_min="$4"; gist="$5"; shift 5
 owner="${COWORK_OWNER:-pm}"
 [ "${1:-}" = "--owner" ] && owner="$2"
+[ -n "$owner" ] || die "owner 가 비었다" 5
 
 for field in "$target" "$order" "$artifact" "$owner"; do
-  case "$field" in *$'\t'*|*$'\n'*|*$'\r'*) die "대상·지시서·산출물·owner 에 탭·줄바꿈이 있다" 5 ;; esac
+  case "$field" in *[[:cntrl:]]*) die "대상·지시서·산출물·owner 에 제어 문자(탭·줄바꿈 포함)가 있다" 5 ;; esac
 done
 [ -s "$order" ] || die "지시서가 없거나 비었다: $order"
 order="$(readlink -f "$order")"
@@ -68,7 +69,7 @@ validate_artifact() {
         case "$file" in *-진행-한줄보고.md) [ -d "$(dirname "$file")" ] || die "보고함 폴더가 없다: $file" 5 ;; *) die "산출물 칸의 파일이 없다: $file" 5 ;; esac
       fi
       if [ "$mode" = fix ]; then
-        [ "${#phrase}" -ge 6 ] || die "fix: 문구는 6자 이상이어야 한다(짧으면 다른 줄과 겹친다): $phrase" 5
+        report_phrase_is_specific "$phrase" "$target" || die "fix: 문구는 대상 이름과 공백을 뺀 나머지가 6자 이상이어야 한다(짧으면 다른 줄과 겹친다): $phrase" 5
         if ! report_is_name_exempt "$file" "$target" && ! report_text_has_name "$phrase" "$target"; then
           die "fix: 문구에 대상 이름($target)이 없다. fix:<파일>:<대상> <문구> 꼴로 쓴다: $phrase" 5
         fi

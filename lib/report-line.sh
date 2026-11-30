@@ -12,6 +12,12 @@ function has_name(s, t,   off, i, pos, b, a) {
   return 0
 }'
 
+# 문구에서 대상 이름과 공백을 뺀 나머지가 6자 이상이면 0(이름만 있거나 이름+한 글자는 다른 줄과 겹친다)
+report_phrase_is_specific() { # 문구 대상
+  local core="${1//"$2"/}"; core="${core//[[:space:]]/}"
+  [ "${#core}" -ge 6 ]
+}
+
 # 팬 ID(w1:p60 꼴)나 보고함이 아닌 결과 파일이면 대상 이름 조건을 면제한다
 report_is_name_exempt() { # 파일 대상
   case "$1" in *-진행-한줄보고.md) ;; *) return 0 ;; esac
