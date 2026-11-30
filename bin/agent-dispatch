@@ -8,6 +8,9 @@ set -euo pipefail
 STATE_DIR="${COWORK_STATE_DIR:-$HOME/.agents/cowork/state}"
 LEDGER="$STATE_DIR/ledger.tsv"
 LEDGER_LOCK="$STATE_DIR/ledger.lock"
+LOCK_WAIT_SEC="${COWORK_LOCK_WAIT_SEC:-10}"
+# shellcheck source=../lib/report-line.sh
+. "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/../lib/report-line.sh"
 START_WAIT_SEC=20
 
 die() { echo "agent-dispatch: $*" >&2; exit "${2:-1}"; }
@@ -20,10 +23,17 @@ owner="${COWORK_OWNER:-pm}"
 
 [ -s "$order" ] || die "지시서가 없거나 비었다: $order"
 order="$(readlink -f "$order")"
-case "$artifact" in grep:*|fix:*|/*) ;; *) artifact="$(readlink -m "$artifact")" ;; esac
+case "$artifact" in *$'\t'*|*$'\n'*|*$'\r'*) die "산출물 칸에 탭·줄바꿈이 있다" 5 ;; esac
+case "$artifact" in
+  grep:*|fix:*) # 파일은 절대 경로로 기록한다(감시의 작업 폴더가 다르다)
+    _m="${artifact%%:*}"; _b="${artifact#*:}"
+    [ "$_b" != "${_b%%:*}" ] && artifact="$_m:$(readlink -m -- "${_b%%:*}"):${_b#*:}" ;;
+  /*) ;;
+  *) artifact="$(readlink -m -- "$artifact")" ;;
+esac
 
 validate_artifact() {
-  local mode body file phrase rc
+  local mode body file phrase rc f1
   case "$artifact" in
     grep:*|fix:*)
       mode="${artifact%%:*}"; body="${artifact#*:}"; file="${body%%:*}"; phrase="${body#*:}"
@@ -31,10 +41,15 @@ validate_artifact() {
       [ -f "$file" ] || die "산출물 칸의 파일이 없다: $file" 5
       if [ "$mode" = fix ]; then
         [ "${#phrase}" -ge 6 ] || die "fix: 문구는 6자 이상이어야 한다(짧으면 다른 줄과 겹친다): $phrase" 5
+        # 지시 전부터 있던 줄이 있으면 지시를 받기도 전에 끝난 것으로 판정된다
+        while IFS= read -r f1; do
+          if report_has_authored_phrase "$f1" "$phrase" "$target"; then die "fix: 문구와 대상($target)이 든 줄이 이미 $f1 에 있다. 다른 문구를 쓴다: $phrase" 5; fi
+        done < <(report_files_of "$file")
       else
         rc=0; grep -E -e "$phrase" /dev/null 2>/dev/null || rc=$?
         [ "$rc" -le 1 ] || die "grep: 정규식이 컴파일되지 않는다. 문구 그대로 찾으려면 fix:<파일>:<문구> 를 쓴다: $phrase" 5
-        case "$phrase" in *"("*) case "$phrase" in *"|"*) ;; *) die "grep: 정규식의 ( 는 그룹이라 문구 속 괄호와 맞지 않는다. 문구 그대로 찾으려면 fix:<파일>:<문구> 를 쓴다: $phrase" 5 ;; esac ;; esac
+        # 교대((끝|완료))만 그룹으로 인정한다. | 없는 괄호는 문구 속 괄호일 가능성이 높다
+        if [[ "$phrase" =~ \([^\|\(\)]*\) ]]; then die "grep: 정규식의 (...) 는 그룹이라 문구 속 괄호와 맞지 않는다. 문구 그대로 찾으려면 fix:<파일>:<문구> 를 쓴다: $phrase" 5; fi
       fi ;;
     *) [ -d "$(dirname "$artifact")" ] || die "산출물 경로의 부모 폴더가 없다(문구는 fix: 로 적는다): $artifact" 5
        case "${artifact##*/}" in ?*.?*) ;; *) die "산출물 경로에 확장자가 없다(문구는 fix: 로 적는다): $artifact" 5 ;; esac ;;
@@ -50,6 +65,18 @@ before="$(status_of "$target")"
 case "$before" in blocked|waiting) die "대상이 승인·질문 대기 중이다. 화면을 먼저 읽고 사람에게 묻는다: $target" 4 ;; esac
 seq_before="$(seq_of "$target")"
 
+# 지시를 보내기 전에 행을 예약한다(잠금을 못 얻으면 보내지 않는다). 접수가 확인되면 상태만 open 으로 바꾼다
+mkdir -p "$STATE_DIR"
+now="$(date +%s)"
+{
+  flock -w "$LOCK_WAIT_SEC" 9 || die "원장 잠금을 못 얻어 지시를 보내지 않았다: $LEDGER_LOCK" 7
+  # ID 는 초 단위라 같은 초의 지시와 겹치므로 잠금 안에서 중복을 확인한다
+  base="$(date +%m%d-%H%M%S)"; id="$base"; n=1
+  while awk -F'\t' -v id="$id" '$1==id{f=1; exit} END{exit !f}' "$LEDGER" 2>/dev/null; do n=$((n + 1)); id="$base-$n"; done
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\tunaccepted\n' \
+    "$id" "$now" "$owner" "$target" "$order" "$artifact" "$((now + due_min * 60))" >> "$LEDGER"
+} 9>"$LEDGER_LOCK"
+
 herdr agent prompt "$target" "지시서대로 수행하라: $order — $gist" >/dev/null
 
 # 받았는지: 상태 전이(seq 증가)나 working 이 보여야 한다. 입력칸에만 남았으면 Enter 를 한 번 더.
@@ -63,17 +90,16 @@ for attempt in 1 2; do
   [ "$attempt" = 1 ] && herdr agent send-keys "$target" enter >/dev/null 2>&1 || true
 done
 
-mkdir -p "$STATE_DIR"
-now="$(date +%s)"
-state=open; [ "$accepted" = 1 ] || state=unaccepted
-# ID 는 초 단위라 같은 초의 지시와 겹치므로 잠금 안에서 중복을 확인하고 덧붙인다
-{
-  flock -w 10 9 || die "원장 잠금을 못 얻었다: $LEDGER_LOCK"
-  base="$(date +%m%d-%H%M%S)"; id="$base"; n=1
-  while cut -f1 "$LEDGER" 2>/dev/null | grep -qxF -- "$id"; do n=$((n + 1)); id="$base-$n"; done
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-    "$id" "$now" "$owner" "$target" "$order" "$artifact" "$((now + due_min * 60))" "$state" >> "$LEDGER"
-} 9>"$LEDGER_LOCK"
+# 갱신이 실패해도 행은 unaccepted 로 남아 감시가 대상이 working 이면 open 으로 올린다
+if [ "$accepted" = 1 ]; then
+  {
+    if flock -w "$LOCK_WAIT_SEC" 9; then
+      tmp="$(mktemp)"
+      awk -F'\t' -v OFS='\t' -v id="$id" '$1==id && $8=="unaccepted"{$8="open"} {print}' "$LEDGER" > "$tmp" && [ -s "$tmp" ] && cat "$tmp" > "$LEDGER"
+      rm -f "$tmp"
+    fi
+  } 9>"$LEDGER_LOCK"
+fi
 
 if [ "$accepted" = 1 ]; then
   echo "접수 확인: $target ($id), 산출물 $artifact, 기한 ${due_min}분"

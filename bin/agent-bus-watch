@@ -7,6 +7,8 @@
 #       STALL[owner] longrun: agent-report longrun 으로 등록한 진행 파일이 기대 간격 넘게 안 변함
 #       DONE(대장 산출물 도착) NOART(멈췄는데 산출물 없음) OVERDUE(기한 초과) UNACCEPTED(접수 안 됨)
 set -uo pipefail
+# shellcheck source=../lib/report-line.sh
+. "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/../lib/report-line.sh"
 
 STATE_DIR="${COWORK_STATE_DIR:-$HOME/.agents/cowork/state}"
 LEDGER="$STATE_DIR/ledger.tsv"
@@ -172,17 +174,16 @@ while true; do
         arrived=0
         case "$artifact" in
           grep:*|fix:*)
-                  # grep: 은 정규식, fix: 는 고정 문자열(문구 최소 6자, 대상 이름이 있는 줄만 인정)
+                  # grep: 은 정규식, fix: 는 고정 문자열(문구 최소 6자, 대상이 줄 머리 작성자인 줄만 인정)
                   mode="${artifact%%:*}"; gf="${artifact#*:}"; gp="${gf#*:}"; gf="${gf%%:*}"
                   # 보고함은 날짜별 파일이 함께 쓰이므로 같은 폴더의 보고함 파일을 모두 본다
-                  case "$gf" in *-진행-한줄보고.md) gfs=("$(dirname "$gf")"/*-진행-한줄보고.md) ;; *) gfs=("$gf") ;; esac
-                  target_re="(^|[^a-z0-9_-])${target}([^a-z0-9_-]|\$)"
+                  mapfile -t gfs < <(report_files_of "$gf")
                   for g1 in "${gfs[@]}"; do
                     [ -f "$g1" ] && [ "$(stat -c %Y "$g1")" -ge "$ts" ] || continue
                     if [ "$mode" = fix ]; then
-                      [ "${#gp}" -ge 6 ] && grep -F -e "$gp" "$g1" | grep -qE -- "$target_re" && arrived=1
+                      [ "${#gp}" -ge 6 ] && report_has_authored_phrase "$g1" "$gp" "$target" && arrived=1
                     else
-                      grep -qE "$gp" "$g1" && arrived=1
+                      grep -qE -e "$gp" "$g1" && arrived=1
                     fi
                   done ;;
           *) [ -e "$artifact" ] && [ "$(stat -c %Y "$artifact")" -ge "$ts" ] && arrived=1 ;;
