@@ -132,7 +132,8 @@ check_longrun() {
     [ "$last" -ge "${l_ts[$i]}" ] || last="${l_ts[$i]}"
     if [ $((now - last)) -ge "${l_every[$i]}" ] && [ "${LONGRUN_FIRED[${l_id[$i]}]:-}" != "$last" ]; then
       # 작업자 이름은 읽는 이가 아니므로, 그 작업자를 시킨 지시자(owner)의 태그로 낸다. 모르면 태그 없이(모두에게 보임)
-      lr_owner="$(awk -F'\t' -v t="${l_owner[$i]}" '$4==t && $8 ~ /^(open|late|noart|unaccepted)$/ {print $3; exit}' "$LEDGER" 2>/dev/null)"
+      # 진행 중 행이 여럿이면 open 우선, 같은 상태끼리는 가장 최신(ts) 행의 owner
+      lr_owner="$(awk -F'\t' -v t="${l_owner[$i]}" '$4==t && $8 ~ /^(open|late|noart|unaccepted)$/ { sc = ($8 == "open"); if (!seen || sc > bs || (sc == bs && $2 + 0 > bt)) { seen = 1; bs = sc; bt = $2 + 0; o = $3 } } END { print o }' "$LEDGER" 2>/dev/null)"
       emit "STALL${lr_owner:+[$lr_owner]} longrun ${l_label[$i]} $(((now - last) / 60))분째 진행 파일 무변화: ${l_file[$i]}"
       LONGRUN_FIRED[${l_id[$i]}]="$last"
     fi

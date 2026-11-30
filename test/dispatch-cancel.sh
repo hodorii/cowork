@@ -98,7 +98,7 @@ COWORK_OWNER=pm HERDR_PANE_ID=p7 "$BIN/agent-dispatch" impl-q "$order" "$SB/out/
 check "COWORK_OWNER 가 팬 이름보다 우선" pm "$(tail -1 "$LEDGER" | cut -f3)"
 rm -f "$COWORK_STATE_DIR/fake-name"
 env -u COWORK_OWNER HERDR_PANE_ID=p7 "$BIN/agent-dispatch" impl-q "$order" "$SB/out/o3.md" 30 요지 >/dev/null 2>&1
-check "팬 이름을 못 얻으면 pm" pm "$(tail -1 "$LEDGER" | cut -f3)"
+check "팬 이름을 못 얻으면 팬 ID" p7 "$(tail -1 "$LEDGER" | cut -f3)"
 echo impl-me > "$COWORK_STATE_DIR/fake-name"; row o9 "$now" impl-me impl-q "$order" "$SB/out/o9.md" "$((now+3600))" open >> "$LEDGER"
 env -u COWORK_OWNER HERDR_PANE_ID=p7 "$BIN/agent-dispatch" --cancel o9 "팬 이름이 신원" --target impl-q >/dev/null 2>&1
 check "--cancel 신원도 팬 이름" cancelled "$(state_of o9)"
