@@ -123,7 +123,13 @@ echo '- 10:00 impl-q C:\temp\new 경로 끝남' >> "$rep"
 rejected "백슬래시 문구가 지시 전 줄과 같음" 'fix:'"$rep"':impl-q C:\temp\new 경로 끝남'
 accepted "백슬래시 문구가 지시 전 줄에 없음" 'fix:'"$rep"':impl-q C:\temp\other 경로 끝남'
 # 원장 재기록이 실패해도 원장을 덮어쓰지 않는다
-mkdir -p "$SB/awkfail"; printf '#!/bin/sh\ncase "$*" in *\'$1!=id\'*) exit 1 ;; esac\nexec /usr/bin/awk "$@"\n' > "$SB/awkfail/awk"; chmod +x "$SB/awkfail/awk"
+mkdir -p "$SB/awkfail"
+cat > "$SB/awkfail/awk" <<'F'
+#!/bin/sh
+case "$*" in *'$1!=id'*) exit 1 ;; esac
+exec /usr/bin/awk "$@"
+F
+chmod +x "$SB/awkfail/awk"
 touch "$COWORK_STATE_DIR/prompt-fail"; rows0="$(wc -l < "$LEDGER")"; sum0="$(md5sum < "$LEDGER" | cut -d' ' -f1)"
 PATH="$SB/awkfail:$PATH" "$BIN/agent-dispatch" impl-q "$order" "$SB/out/awkfail.md" 30 요지 >/dev/null 2>&1
 check "awk 실패 때 원장 행이 사라지지 않음(예약 행만 남음)" "$((rows0 + 1))" "$(wc -l < "$LEDGER")"

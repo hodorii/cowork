@@ -157,6 +157,7 @@ check "awk 실패 때 DONE 사건 없음" 0 "$(grep -c 'DONE\[pm\] y1 ' "$EV")"
 kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null
 
 # 백슬래시가 든 문구, 이웃 이름 경계
+unset COWORK_NOART_SEC
 new_sandbox; mkdir -p "$SB/lead" "$SB/fakebin"
 cat > "$SB/fakebin/herdr" <<'F'
 #!/usr/bin/env bash

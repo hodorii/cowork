@@ -33,21 +33,34 @@ while [ $# -gt 0 ]; do
 done
 mkdir -p "$STATE_DIR"; touch "$LEDGER" "$EVENTS"
 
-# 원장 상태 변경과 그에 딸린 사건은 반영(잠금 안 쓰기)에 성공한 뒤에 한 번만 낸다
-PEND_CH="$(mktemp)"; PEND_EV="$(mktemp)"
-trap 'rm -f "$PEND_CH" "$PEND_EV"' EXIT
-queue_event() { printf '%s %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >> "$PEND_EV"; }
-flush_events() { [ -s "$PEND_EV" ] && cat "$PEND_EV" >> "$EVENTS"; : > "$PEND_EV"; }
-# 읽은 뒤 덧붙거나 손으로 고친 줄을 잃지 않도록, 잠금 안에서 원장을 다시 읽어 상태 칸만 바꾼다. 잠금을 못 얻으면 1
+# 원장 상태 변경과 그에 딸린 사건은 반영(잠금 안 쓰기)에 성공한 뒤에, 실제로 반영된 변경의 사건만 낸다
+PEND_CH="$(mktemp)"; PEND_EV="$(mktemp)"; APPLIED="$(mktemp)"
+trap 'rm -f "$PEND_CH" "$PEND_EV" "$APPLIED"' EXIT
+US=$'\037'
+# queue_event "<id>|<ts>|<이전 상태>" 메시지  (키가 - 면 상태 변경 없는 사건)
+queue_event() { local key="$1"; shift; printf '%s%s%s %s\n' "$key" "$US" "$(date '+%m-%d %H:%M:%S')" "$*" >> "$PEND_EV"; }
+# 반영된 키(APPLIED)의 사건과 키가 - 인 사건만 낸다. 반영 안 된 변경은 다음 바퀴에 다시 판정해 다시 큐에 들어온다
+flush_events() {
+  [ -s "$PEND_EV" ] && awk -F"$US" -v applied="$APPLIED" 'BEGIN{while((getline l < applied) > 0) ok[l]=1} $1=="-" || ($1 in ok){print $2}' "$PEND_EV" >> "$EVENTS"
+  : > "$PEND_EV"; : > "$APPLIED"
+}
+# 읽은 뒤 덧붙거나 손으로 고친 줄을 잃지 않도록, 잠금 안에서 원장을 다시 읽어 상태 칸만 바꾸고
+# 같은 폴더의 임시 파일을 mv 로 바꿔 넣는다(쓰는 도중 읽는 쪽이 잘린 파일을 보지 않는다). 잠금은 별도 파일이라 inode 가 바뀌어도 유지된다.
+# 잠금을 못 얻으면 1, awk 실패 시 원장을 그대로 두고 2
 apply_pending_changes() {
-  local tmp
+  local tmp rc=0
   {
     flock -w "$LOCK_WAIT_SEC" 9 || return 1
-    tmp="$(mktemp)"
-    awk -F'\t' -v OFS='\t' 'NR==FNR{k=$1 FS $2 FS $3; to[k]=$4; next} {k=$1 FS $2 FS $8; if(k in to) $8=to[k]; print}' "$PEND_CH" "$LEDGER" > "$tmp"
-    [ -s "$tmp" ] && cat "$tmp" > "$LEDGER"
-    rm -f "$tmp"
+    : > "$APPLIED"
+    tmp="$(mktemp "$STATE_DIR/.ledger.XXXXXX")"
+    if awk -F'\t' -v OFS='\t' -v applied="$APPLIED" 'NR==FNR{k=$1 "|" $2 "|" $3; to[k]=$4; next} {k=$1 "|" $2 "|" $8; if(k in to){print k > applied; $8=to[k]} print}' "$PEND_CH" "$LEDGER" > "$tmp" && [ -s "$tmp" ]; then
+      chmod --reference="$LEDGER" "$tmp"; mv -f "$tmp" "$LEDGER"
+    else rm -f "$tmp"; : > "$APPLIED"; rc=2; fi
   } 9>"$LEDGER_LOCK"
+  if [ "$rc" != 0 ]; then
+    [ -n "${APPLY_ERR_EMITTED:-}" ] || { emit "ERROR 원장 재기록 실패(awk). 원장은 그대로 두고 다음 바퀴에 다시 시도"; APPLY_ERR_EMITTED=1; }
+    return "$rc"
+  fi
   : > "$PEND_CH"
 }
 
@@ -212,21 +225,21 @@ while true; do
           *) [ -e "$artifact" ] && [ "$(stat -c %Y "$artifact")" -ge "$ts" ] && arrived=1 ;;
         esac
         st="${CUR[$target]:-gone}"
-        if [ "$arrived" = 1 ]; then queue_event "DONE[$owner] $id $target 산출물 도착: $artifact"; state=done
+        if [ "$arrived" = 1 ]; then queue_event "$id|$ts|$old_state" "DONE[$owner] $id $target 산출물 도착: $artifact"; state=done
         elif [ "$state" = unaccepted ]; then
           # 지시 뒤에 working 전이를 봤을 때만(10분 안에서) 접수된 것으로 본다. 아니면 경보만 낸다
           if [ "$st" = working ] && [ "${TRANS_AT[$target]:-0}" -ge "$ts" ] && [ $((now - ts)) -lt 600 ]; then state=open
           elif [ $((now - ts)) -ge 60 ] && [ $((now - ${UNACC_ALERT_AT[$id]:-0})) -ge 600 ]; then
-            queue_event "UNACCEPTED[$owner] $id $target 지시가 접수되지 않음"; UNACC_ALERT_AT[$id]="$now"
+            queue_event - "UNACCEPTED[$owner] $id $target 지시가 접수되지 않음"; UNACC_ALERT_AT[$id]="$now"
           fi
         elif [ "$state" = open ] && [ "$st" != working ] && [ -n "${IDLE_SINCE[$target]:-}" ] && [ $((now - IDLE_SINCE[$target])) -ge "$NOART_SEC" ] && [ $((now - ts)) -ge "$NOART_SEC" ]; then
           # 턴은 끝났어도 배경 셸(빌드·시험)이 돌고 있으면 일하는 중이다
           # 하위 팬에 맡기고 기다리는 중이어도(그 대상이 낸 열린 지시가 대장에 있음) 일하는 중이다
           if awk -F'\t' -v o="$target" '$3==o && $8=="open"{f=1} END{exit !f}' "$LEDGER"; then IDLE_SINCE[$target]="$now"
           elif herdr agent read "$target" --source visible 2>/dev/null | tail -6 | grep -qE '[0-9]+ shells?( still running)?'; then IDLE_SINCE[$target]="$now"
-          else queue_event "NOART[$owner] $id $target 멈췄는데($st) 산출물 없음: $artifact"; state=noart; fi
+          else queue_event "$id|$ts|$old_state" "NOART[$owner] $id $target 멈췄는데($st) 산출물 없음: $artifact"; state=noart; fi
         elif [ "$state" != late ] && [ "$now" -ge "$due" ]; then
-          queue_event "OVERDUE[$owner] $id $target 기한 초과($st): $artifact"; state=late
+          queue_event "$id|$ts|$old_state" "OVERDUE[$owner] $id $target 기한 초과($st): $artifact"; state=late
         fi ;;
       esac
       [ "$state" = "$old_state" ] || printf '%s\t%s\t%s\t%s\n' "$id" "$ts" "$old_state" "$state" >> "$PEND_CH"
