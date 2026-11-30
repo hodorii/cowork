@@ -104,7 +104,7 @@ check "사건은 반영 뒤 한 번만" 1 "$(grep -c 'DONE\[pm\] lk1 ' "$EV")"
 kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null
 
 # C2: 예약만 되고 접수가 확인되지 않은 행
-new_sandbox; mkdir -p "$SB/lead" "$SB/fb2"
+new_sandbox; mkdir -p "$SB/lead" "$SB/fakebin"
 cat > "$SB/fakebin/herdr" <<'F'
 #!/usr/bin/env bash
 if [ "$1 $2" = "agent list" ]; then
@@ -113,6 +113,7 @@ if [ "$1 $2" = "agent list" ]; then
 fi
 exit 0
 F
+chmod +x "$SB/fakebin/herdr"; export PATH="$SB/fakebin:$PATH"
 EV="$COWORK_STATE_DIR/events.log"; LEDGER="$COWORK_STATE_DIR/ledger.tsv"
 now="$(date +%s)"
 row u1 "$now" pm impl-q "$SB/o.md" "$SB/out/u1.md" "$((now+3600))" unaccepted > "$LEDGER"

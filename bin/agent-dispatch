@@ -2,7 +2,7 @@
 # agent-dispatch — 지시서 파일을 팬에 넘기고, 받았는지 확인하고, 대장에 적는다 (herdr).
 # usage: agent-dispatch <대상 이름|팬> <지시서 파일> <기대 산출물> <기한 분> "<요지>" [--owner <이름>]
 #   기대 산출물: 파일 경로, grep:<파일>:<정규식>, 또는 fix:<파일>:<문구(6자 이상, 고정 문자열)> (보고함에 올라올 줄)
-#   괄호·점 같은 문자가 든 문구는 fix: 로 쓴다. 산출물 칸이 잘못이면 지시를 보내기 전에 거부한다(종료 코드 5).
+#   괄호·대괄호·점 같은 문자가 든 문구는 fix: 로 쓴다. 산출물 칸이 잘못이면 지시를 보내기 전에 거부한다(종료 코드 5).
 set -euo pipefail
 
 STATE_DIR="${COWORK_STATE_DIR:-$HOME/.agents/cowork/state}"
@@ -21,9 +21,19 @@ target="$1"; order="$2"; artifact="$3"; due_min="$4"; gist="$5"; shift 5
 owner="${COWORK_OWNER:-pm}"
 [ "${1:-}" = "--owner" ] && owner="$2"
 
+for field in "$target" "$order" "$artifact" "$owner"; do
+  case "$field" in *$'\t'*|*$'\n'*|*$'\r'*) die "대상·지시서·산출물·owner 에 탭·줄바꿈이 있다" 5 ;; esac
+done
 [ -s "$order" ] || die "지시서가 없거나 비었다: $order"
 order="$(readlink -f "$order")"
-case "$artifact" in *$'\t'*|*$'\n'*|*$'\r'*) die "산출물 칸에 탭·줄바꿈이 있다" 5 ;; esac
+
+# 경로 꼴(/ 가 있거나 알려진 확장자로 끝남)이 아니면 문구로 본다
+is_path_shaped() {
+  case "$1" in */*) return 0 ;; esac
+  case "${1,,}" in *.md|*.txt|*.json|*.log|*.tsv|*.csv|*.html|*.pdf|*.docx|*.xlsx|*.pptx|*.hwp|*.hwpx|*.sh|*.py|*.yml|*.yaml|*.png|*.jpg|*.zip|*.sql) return 0 ;; esac
+  return 1
+}
+case "$artifact" in grep:*|fix:*|/*) ;; *) is_path_shaped "$artifact" || die "산출물이 경로 꼴이 아니다. 보고함 줄 문구는 fix:<파일>:<문구> 로 적는다: $artifact" 5 ;; esac
 case "$artifact" in
   grep:*|fix:*) # 파일은 절대 경로로 기록한다(감시의 작업 폴더가 다르다)
     _m="${artifact%%:*}"; _b="${artifact#*:}"
@@ -31,6 +41,20 @@ case "$artifact" in
   /*) ;;
   *) artifact="$(readlink -m -- "$artifact")" ;;
 esac
+
+# 교대((끝|완료))만 그룹으로, 범위·클래스만 문자 집합으로 인정한다.
+# | 없는 괄호와 여러 글자 문자 집합은 문구를 그대로 찾으려던 것일 가능성이 높다
+reject_ambiguous_regex() {
+  local rest="${1//\\?/}" set inner set_re='\[\^?[^]]+\]' group_re='\([^|()]*\)' range_re='.-.'
+  while [[ "$rest" =~ $set_re ]]; do
+    set="${BASH_REMATCH[0]}"; inner="${set:1:${#set}-2}"; inner="${inner#^}"
+    if [ "${#inner}" -ge 2 ] && [[ "$inner" != *"[:"* ]] && ! [[ "$inner" =~ $range_re ]]; then
+      die "grep: 정규식의 [$inner] 는 한 글자 일치다. 대괄호 문구는 fix:<파일>:<문구> 를 쓴다: $1" 5
+    fi
+    rest="${rest/"$set"/}"
+  done
+  if [[ "$rest" =~ $group_re ]]; then die "grep: 정규식의 (...) 는 그룹이라 문구 속 괄호와 맞지 않는다. 문구 그대로 찾으려면 fix:<파일>:<문구> 를 쓴다: $1" 5; fi
+}
 
 validate_artifact() {
   local mode body file phrase rc f1
@@ -43,13 +67,12 @@ validate_artifact() {
         [ "${#phrase}" -ge 6 ] || die "fix: 문구는 6자 이상이어야 한다(짧으면 다른 줄과 겹친다): $phrase" 5
         # 지시 전부터 있던 줄이 있으면 지시를 받기도 전에 끝난 것으로 판정된다
         while IFS= read -r f1; do
-          if report_has_authored_phrase "$f1" "$phrase" "$target"; then die "fix: 문구와 대상($target)이 든 줄이 이미 $f1 에 있다. 다른 문구를 쓴다: $phrase" 5; fi
+          if report_has_phrase_line "$f1" "$phrase" "$target"; then die "fix: 문구(와 대상 $target)가 든 줄이 이미 $f1 에 있다. 다른 문구를 쓴다: $phrase" 5; fi
         done < <(report_files_of "$file")
       else
         rc=0; grep -E -e "$phrase" /dev/null 2>/dev/null || rc=$?
         [ "$rc" -le 1 ] || die "grep: 정규식이 컴파일되지 않는다. 문구 그대로 찾으려면 fix:<파일>:<문구> 를 쓴다: $phrase" 5
-        # 교대((끝|완료))만 그룹으로 인정한다. | 없는 괄호는 문구 속 괄호일 가능성이 높다
-        if [[ "$phrase" =~ \([^\|\(\)]*\) ]]; then die "grep: 정규식의 (...) 는 그룹이라 문구 속 괄호와 맞지 않는다. 문구 그대로 찾으려면 fix:<파일>:<문구> 를 쓴다: $phrase" 5; fi
+        reject_ambiguous_regex "$phrase"
       fi ;;
     *) [ -d "$(dirname "$artifact")" ] || die "산출물 경로의 부모 폴더가 없다(문구는 fix: 로 적는다): $artifact" 5
        case "${artifact##*/}" in ?*.?*) ;; *) die "산출물 경로에 확장자가 없다(문구는 fix: 로 적는다): $artifact" 5 ;; esac ;;
@@ -77,7 +100,20 @@ now="$(date +%s)"
     "$id" "$now" "$owner" "$target" "$order" "$artifact" "$((now + due_min * 60))" >> "$LEDGER"
 } 9>"$LEDGER_LOCK"
 
-herdr agent prompt "$target" "지시서대로 수행하라: $order — $gist" >/dev/null
+# 전송이 실패하면 예약 행을 지운다(안 나간 지시가 감시를 속이지 않게)
+remove_reserved_row() {
+  {
+    if flock -w "$LOCK_WAIT_SEC" 9; then
+      tmp="$(mktemp)"
+      awk -F'\t' -v id="$id" '$1!=id' "$LEDGER" > "$tmp" && cat "$tmp" > "$LEDGER"
+      rm -f "$tmp"
+    else echo "agent-dispatch: 예약 행을 못 지웠다(감시가 UNACCEPTED 로 알린다): $id" >&2; fi
+  } 9>"$LEDGER_LOCK"
+}
+is_prompt_sent=0
+trap '[ "$is_prompt_sent" = 1 ] || remove_reserved_row' EXIT
+herdr agent prompt "$target" "지시서대로 수행하라: $order — $gist" >/dev/null || die "지시 전송에 실패했다: $target" 8
+is_prompt_sent=1
 
 # 받았는지: 상태 전이(seq 증가)나 working 이 보여야 한다. 입력칸에만 남았으면 Enter 를 한 번 더.
 accepted=0
@@ -90,14 +126,15 @@ for attempt in 1 2; do
   [ "$attempt" = 1 ] && herdr agent send-keys "$target" enter >/dev/null 2>&1 || true
 done
 
-# 갱신이 실패해도 행은 unaccepted 로 남아 감시가 대상이 working 이면 open 으로 올린다
+# 갱신이 실패하면 경고한다. 행은 unaccepted 로 남고, 감시가 지시 뒤 working 전이를 보면 open 으로 올린다
 if [ "$accepted" = 1 ]; then
   {
     if flock -w "$LOCK_WAIT_SEC" 9; then
       tmp="$(mktemp)"
-      awk -F'\t' -v OFS='\t' -v id="$id" '$1==id && $8=="unaccepted"{$8="open"} {print}' "$LEDGER" > "$tmp" && [ -s "$tmp" ] && cat "$tmp" > "$LEDGER"
+      awk -F'\t' -v OFS='\t' -v id="$id" '$1==id && $8=="unaccepted"{$8="open"} {print}' "$LEDGER" > "$tmp" && [ -s "$tmp" ] && cat "$tmp" > "$LEDGER" \
+        || echo "agent-dispatch: 경고: $id 상태를 open 으로 못 바꿨다(unaccepted 로 남음)" >&2
       rm -f "$tmp"
-    fi
+    else echo "agent-dispatch: 경고: 원장 잠금을 못 얻어 $id 가 unaccepted 로 남았다" >&2; fi
   } 9>"$LEDGER_LOCK"
 fi
 
