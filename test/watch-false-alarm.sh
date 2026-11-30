@@ -130,4 +130,53 @@ check "C2 지시 뒤 working 전이를 보면 open" open "$(state_of u1)"
 check "C2 계속 working 이던 대상은 전이를 못 봤으니 open 으로 안 올림" unaccepted "$(state_of u3)"
 check "C2 전이를 봐도 10분 넘은 예약은 open 으로 안 올림" unaccepted "$(state_of u4)"
 kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null
+
+# 3차 검토: 반영 못 한 변경의 사건은 내지 않는다(DONE 이 두 번 나던 재현)
+new_sandbox; mkdir -p "$SB/lead" "$SB/out"
+EV="$COWORK_STATE_DIR/events.log"; LEDGER="$COWORK_STATE_DIR/ledger.tsv"
+now="$(date +%s)"; row x1 "$((now - 5))" pm impl-q "$SB/o.md" "$SB/out/x1.md" "$((now+3600))" unaccepted > "$LEDGER"
+touch "$SB/out/x1.md"
+flock "$COWORK_STATE_DIR/ledger.lock" bash -c "sleep 1; sed -i 's/unaccepted\$/open/' '$LEDGER'; sleep 3" & holder=$!
+sleep 0.3
+"$BIN/agent-bus-watch" --lead lead="$SB/lead" --interval 1 & wp=$!
+sleep 8
+check "반영 못 한 변경의 DONE 은 내지 않아 DONE 은 한 번" 1 "$(grep -c 'DONE\[pm\] x1 ' "$EV")"
+check "결국 done" done "$(state_of x1)"
+kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null; wait "$holder" 2>/dev/null
+
+# 재기록이 실패하면(awk 실패) 원장을 덮어쓰지 않고 사건도 안 낸다
+new_sandbox; mkdir -p "$SB/lead" "$SB/out" "$SB/awkfail"
+EV="$COWORK_STATE_DIR/events.log"; LEDGER="$COWORK_STATE_DIR/ledger.tsv"
+printf '#!/bin/sh\ncase "$*" in *NR==FNR*) exit 1 ;; esac\nexec /usr/bin/awk "$@"\n' > "$SB/awkfail/awk"; chmod +x "$SB/awkfail/awk"
+now="$(date +%s)"; row y1 "$((now - 5))" pm impl-q "$SB/o.md" "$SB/out/y1.md" "$((now+3600))" open > "$LEDGER"; touch "$SB/out/y1.md"
+sum0="$(md5sum < "$LEDGER" | cut -d' ' -f1)"
+PATH="$SB/awkfail:$PATH" "$BIN/agent-bus-watch" --lead lead="$SB/lead" --interval 1 & wp=$!
+sleep 4
+check "awk 실패 때 원장이 그대로" "$sum0" "$(md5sum < "$LEDGER" | cut -d' ' -f1)"
+check "awk 실패 때 DONE 사건 없음" 0 "$(grep -c 'DONE\[pm\] y1 ' "$EV")"
+kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null
+
+# 백슬래시가 든 문구, 이웃 이름 경계
+new_sandbox; mkdir -p "$SB/lead" "$SB/fakebin"
+cat > "$SB/fakebin/herdr" <<'F'
+#!/usr/bin/env bash
+[ "$1 $2" = "agent list" ] && echo '{"result":{"agents":[{"name":"impl-q","pane_id":"p1","agent_status":"idle"}]}}'
+exit 0
+F
+chmod +x "$SB/fakebin/herdr"; export PATH="$SB/fakebin:$PATH"
+EV="$COWORK_STATE_DIR/events.log"; LEDGER="$COWORK_STATE_DIR/ledger.tsv"
+rep="$SB/lead/20261130-진행-한줄보고.md"; : > "$rep"; now="$(date +%s)"
+row b1 "$now" pm impl-q "$SB/o.md" "fix:$rep:C:\\temp\\new 경로 끝남" "$((now+3600))" open > "$LEDGER"
+row b2 "$now" pm impl-q "$SB/o.md" "fix:$rep:이웃 이름 문구 끝남" "$((now+3600))" open >> "$LEDGER"
+row b3 "$now" pm impl-q "$SB/o.md" "fix:$rep:앞 이웃 문구 끝남" "$((now+3600))" open >> "$LEDGER"
+"$BIN/agent-bus-watch" --lead lead="$SB/lead" --interval 1 & wp=$!
+sleep 2
+{ echo '- 10:00 impl-q: C:\temp\new 경로 끝남'; echo "- 10:01 impl-qq: 이웃 이름 문구 끝남"; echo "- 10:02 ximpl-q: 앞 이웃 문구 끝남"; } >> "$rep"
+sleep 3
+check "백슬래시 문구는 그대로 일치" done "$(state_of b1)"
+check "이웃 이름(impl-qq)의 줄은 인정 안 함" open "$(state_of b2)"
+check "앞이 이어진 이름(ximpl-q)의 줄은 인정 안 함" open "$(state_of b3)"
+echo "- 10:03 impl-q: 이웃 이름 문구 끝남" >> "$rep"; sleep 3
+check "정확한 이름 줄이 오면 인정" done "$(state_of b2)"
+kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null
 finish

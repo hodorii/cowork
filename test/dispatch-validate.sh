@@ -53,10 +53,10 @@ accepted "fix 고정 문자열" "fix:$rep:작업로그 끝(impl-q)"
 check "fix 산출물이 원장에 그대로 적힘" 1 "$(grep -c "fix:$rep:작업로그 끝(impl-q)" "$LEDGER")"
 
 # 검토 보완: 지시 전부터 있던 완료 줄, 괄호 그룹, 제어 문자, 상대 경로
-echo "- 09:00 impl-q: 어제 정리 끝 보고" >> "$rep"
-echo "- 09:30 lead: impl-q 가 곧 '복창만 된 문구 끝' 이라 쓸 것" >> "$rep"
-rejected "지시 전부터 같은 줄이 있음" "fix:$rep:어제 정리 끝 보고"
-rejected "줄 어디든 대상 이름이 있으면 지시 전 줄" "fix:$rep:복창만 된 문구 끝"
+echo "- 09:00 impl-q 어제 정리 끝 보고" >> "$rep"
+echo "- 09:30 lead: 곧 'impl-q 복창 문구 끝' 이라 쓸 것" >> "$rep"
+rejected "지시 전부터 같은 줄이 있음" "fix:$rep:impl-q 어제 정리 끝 보고"
+rejected "줄 어디든 대상 이름이 있으면 지시 전 줄" "fix:$rep:impl-q 복창 문구 끝"
 accepted "교대 괄호 1" "grep:$rep:굿어스 답글 전송 (결과|막힘)"
 accepted "교대 괄호 2" "grep:$rep:impl-siren-rebase: .*(단계 2|빌드|시험).*(끝|완료|실패)"
 accepted "교대 괄호 3" "grep:$rep:통합 스택 내림 (끝|보류)"
@@ -65,8 +65,8 @@ rejected "교대와 별개의 괄호 그룹" "grep:$rep:작업로그(impl-q)|막
 rejected "교대 옆의 괄호 그룹" "grep:$rep:(끝|완료) 보고(impl-q)"
 rejected "산출물에 탭" "$(printf 'fix:%s:탭이\t들어간 문구 끝' "$rep")"
 rejected "산출물에 줄바꿈" "$(printf 'fix:%s:줄이\n바뀐 문구 끝' "$rep")"
-cd "$SB"; accepted "상대 경로 파일" "fix:out/20261130-진행-한줄보고.md:상대경로 문구 끝"
-check "상대 경로는 절대 경로로 기록" 1 "$(grep -c "fix:$SB/out/20261130-진행-한줄보고.md:상대경로 문구 끝" "$LEDGER")"
+cd "$SB"; accepted "상대 경로 파일" "fix:out/20261130-진행-한줄보고.md:impl-q 상대경로 문구 끝"
+check "상대 경로는 절대 경로로 기록" 1 "$(grep -c "fix:$SB/out/20261130-진행-한줄보고.md:impl-q 상대경로 문구 끝" "$LEDGER")"
 
 # 잠금을 못 얻으면 지시를 보내지 않거나, 보냈다면 원장에 행이 있어야 한다
 : > "$PROMPTS"; rows_before="$(wc -l < "$LEDGER")"
@@ -97,5 +97,35 @@ rows0="$(wc -l < "$LEDGER")"
 "$BIN/agent-dispatch" impl-q "$order" "$SB/out/pf.md" 30 요지 >/dev/null 2>&1; rc=$?
 check "전송 실패: 비0 종료" 1 "$([ "$rc" -ne 0 ] && echo 1 || echo 0)"
 check "전송 실패: 예약 행이 남지 않음" "$rows0" "$(wc -l < "$LEDGER")"
+rm -f "$COWORK_STATE_DIR/prompt-fail"
+
+# 3차 검토 보완
+rejected "fix 문구에 대상 이름이 없음" "fix:$rep:이름 없는 문구 끝남"
+accepted "fix 문구에 대상 이름이 있음" "fix:$rep:impl-q 이름 있는 문구 끝남"
+rejected "이웃 이름(impl-qq)은 대상 이름이 아님" "fix:$rep:impl-qq 이웃 문구 끝남"
+out="$("$BIN/agent-dispatch" impl-q "$order" "fix:$rep:이름 없는 문구 끝남" 30 요지 2>&1)"; rc=$?
+check "이름 없는 문구는 종료 코드 5" 5 "$rc"
+check "거부 메시지가 <대상> <문구> 꼴을 안내" 1 "$(grep -c 'fix:<파일>:<대상> <문구>' <<< "$out")"
+echo "결과 문구 이름 없음 끝남" > "$SB/out/result-notes.md"
+accepted "결과 파일은 대상 이름 면제" "fix:$SB/out/result-notes.md:이름 없는 결과 문구 끝남"
+rows0="$(wc -l < "$LEDGER")"
+"$BIN/agent-dispatch" w9:p60 "$order" "fix:$rep:팬 ID 대상 문구 끝남" 30 요지 >/dev/null 2>&1
+check "팬 ID 대상은 이름 조건 면제" "$((rows0 + 1))" "$(wc -l < "$LEDGER")"
+# 지시 전 줄이 같은 폴더의 다른 날짜 보고함에 있어도 거부
+echo "- 09:00 impl-q 다른날 문구 끝남" > "$SB/out/20261129-진행-한줄보고.md"
+rejected "다른 날짜 보고함의 지시 전 줄" "fix:$rep:impl-q 다른날 문구 끝남"
+# 오늘 보고함이 아직 없어도(날짜 바뀐 직후) 보고함 꼴 경로는 거부하지 않는다
+accepted "아직 없는 오늘 보고함(grep)" "grep:$SB/out/20261201-진행-한줄보고.md:내일 문구 끝남"
+accepted "아직 없는 오늘 보고함(fix)" "fix:$SB/out/20261201-진행-한줄보고.md:impl-q 내일 문구 끝남"
+rejected "폴더가 없는 보고함 꼴 경로" "fix:$SB/nodir/20261201-진행-한줄보고.md:impl-q 내일 문구 끝남"
+# 백슬래시가 든 문구는 그대로 비교한다(awk -v 이스케이프 해석 없음)
+echo '- 10:00 impl-q C:\temp\new 경로 끝남' >> "$rep"
+rejected "백슬래시 문구가 지시 전 줄과 같음" 'fix:'"$rep"':impl-q C:\temp\new 경로 끝남'
+accepted "백슬래시 문구가 지시 전 줄에 없음" 'fix:'"$rep"':impl-q C:\temp\other 경로 끝남'
+# 원장 재기록이 실패해도 원장을 덮어쓰지 않는다
+mkdir -p "$SB/awkfail"; printf '#!/bin/sh\ncase "$*" in *\'$1!=id\'*) exit 1 ;; esac\nexec /usr/bin/awk "$@"\n' > "$SB/awkfail/awk"; chmod +x "$SB/awkfail/awk"
+touch "$COWORK_STATE_DIR/prompt-fail"; rows0="$(wc -l < "$LEDGER")"; sum0="$(md5sum < "$LEDGER" | cut -d' ' -f1)"
+PATH="$SB/awkfail:$PATH" "$BIN/agent-dispatch" impl-q "$order" "$SB/out/awkfail.md" 30 요지 >/dev/null 2>&1
+check "awk 실패 때 원장 행이 사라지지 않음(예약 행만 남음)" "$((rows0 + 1))" "$(wc -l < "$LEDGER")"
 rm -f "$COWORK_STATE_DIR/prompt-fail"
 finish
