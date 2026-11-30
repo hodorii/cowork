@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # agent-dispatch — 지시서 파일을 팬에 넘기고, 받았는지 확인하고, 대장에 적는다 (herdr).
-# usage: agent-dispatch <대상 이름|팬> <지시서 파일> <기대 산출물> <기한 분> "<요지>" [--owner <이름>]
+# usage: agent-dispatch <대상 이름|팬> <지시서 파일> <기대 산출물> <기한 분> "<요지>" [--owner <이름>] [--supersede <옛 ID>]
+#        agent-dispatch --cancel <ID> "<사유>" --target <대상> [--as <이름>]   (지시한 쪽(owner)이 닫는다. 사람은 --as <원장 owner 이름> 이나 --as human)
+#   지시 프롬프트에 완료 표식 [끝:<ID>] 안내가 붙고, 감시가 보고함의 그 표식 줄을 완료로 인정한다
 #   기대 산출물: 파일 경로, grep:<파일>:<정규식>, 또는 fix:<파일>:<문구(6자 이상, 고정 문자열)> (보고함에 올라올 줄)
 #   종료 코드: 1 일반 오류, 3 대상 없음, 4 승인·질문 대기, 5 산출물·인자 검증 거부, 6 접수 안 됨, 7 원장 잠금 실패(지시 안 나감), 8 지시 전송 실패
 #   괄호·대괄호·점 같은 문자가 든 문구는 fix: 로 쓴다. 산출물 칸이 잘못이면 지시를 보내기 전에 거부한다(종료 코드 5).
@@ -12,16 +14,83 @@ LEDGER_LOCK="$STATE_DIR/ledger.lock"
 LOCK_WAIT_SEC="${COWORK_LOCK_WAIT_SEC:-10}"
 # shellcheck source=../lib/report-line.sh
 . "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/../lib/report-line.sh"
+# shellcheck source=../lib/agent-name.sh
+. "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/../lib/agent-name.sh"
 START_WAIT_SEC=20
 
 die() { echo "agent-dispatch: $*" >&2; exit "${2:-1}"; }
 
+is_active_state() { case "$1" in open|late|noart|unaccepted) return 0 ;; *) return 1 ;; esac; }
+
+# 원장에서 id 행(진행 중 상태)의 상태를 잠금 안에서 바꾼다. 같은 폴더 임시 파일을 mv 로 바꿔 넣는다.
+# required_owner 가 있으면 행의 owner 와 같아야 한다. 성공하면 ROW_OWNER·ROW_TARGET 을 채운다.
+# required_target 이 있으면 행의 대상과 같아야 한다(엉뚱한 ID 를 닫는 사고를 줄인다)
+# 반환: 0 성공, 1 잠금 실패, 2 진행 중인 행이 없거나 재기록 실패, 3 owner 불일치, 4 대상 불일치
+set_ledger_state() { # id 새상태 [required_owner] [required_target]
+  local tmp info
+  {
+    flock -w "$LOCK_WAIT_SEC" 9 || return 1
+    info="$(awk -F'\t' -v id="$1" '$1==id && $8 ~ /^(open|late|noart|unaccepted)$/ {print $3 "\t" $4; exit}' "$LEDGER" 2>/dev/null)"
+    [ -n "$info" ] || return 2
+    ROW_OWNER="${info%%$'\t'*}"; ROW_TARGET="${info#*$'\t'}"
+    if [ -n "${3:-}" ] && [ "$ROW_OWNER" != "$3" ]; then return 3; fi
+    if [ -n "${4:-}" ] && [ "$ROW_TARGET" != "$4" ]; then return 4; fi
+    tmp="$(mktemp "$STATE_DIR/.ledger.XXXXXX")"
+    if awk -F'\t' -v OFS='\t' -v id="$1" -v to="$2" '$1==id && $8 ~ /^(open|late|noart|unaccepted)$/ {$8=to} {print}' "$LEDGER" > "$tmp" && [ -s "$tmp" ]; then
+      chmod --reference="$LEDGER" "$tmp"; mv -f "$tmp" "$LEDGER"
+    else rm -f "$tmp"; return 2; fi
+  } 9>"$LEDGER_LOCK"
+}
+emit_event() { printf '%s %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >> "$STATE_DIR/events.log"; }
+
+# --cancel <ID> "<사유>" --target <대상> [--as <이름>]: 지시한 쪽(owner)만 닫는다. 신원은 --as, COWORK_OWNER, 호출 팬 이름 순이다(없으면 거부).
+# 사람은 --as <원장의 owner 이름> 으로 그 지시자를 대신하거나 --as human 으로 직권 취소한다(사건에 (human) 표기).
+# --as human 은 표준 입력이 터미널일 때만, 터미널이 없으면 COWORK_HUMAN_CANCEL=1 이 있을 때만 허용한다(에이전트는 쓰지 않는다)
+if [ "${1:-}" = --cancel ]; then
+  [ $# -ge 3 ] || die "usage: agent-dispatch --cancel <ID> \"<사유>\" --target <대상> [--as <이름>]" 5
+  cancel_id="$2"; cancel_reason="$3"; who="${COWORK_OWNER:-}"; cancel_target=""; as_given=0; shift 3
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --as) who="${2:-}"; as_given=1; shift 2 ;;
+      --target) cancel_target="${2:-}"; shift 2 ;;
+      *) die "모르는 인자: $1" 5 ;;
+    esac
+  done
+  [ -n "$who" ] || [ "$as_given" = 1 ] || who="$(resolve_caller_identity)"
+  [ -n "$cancel_target" ] || die "--target <대상> 이 필요하다(원장의 대상과 같아야 닫는다)" 5
+  [ -n "$cancel_reason" ] || die "취소 사유가 비었다" 5
+  case "$cancel_id$cancel_reason$who$cancel_target" in *[[:cntrl:]]*) die "제어 문자가 있다" 5 ;; esac
+  [ -n "$who" ] || die "누가 취소하는지 밝혀야 한다(COWORK_OWNER 또는 --as <이름>)" 5
+  required="$who"; suffix=""
+  if [ "$who" = human ]; then
+    [ -t 0 ] || [ "${COWORK_HUMAN_CANCEL:-}" = 1 ] || die "--as human 은 터미널에서만 쓴다(터미널이 없으면 COWORK_HUMAN_CANCEL=1). 에이전트는 쓰지 않는다" 5
+    required=""; suffix=" (human)"
+  fi
+  rc=0; set_ledger_state "$cancel_id" cancelled "$required" "$cancel_target" || rc=$?
+  case "$rc" in
+    0) by="$(resolve_caller_identity)"; [ -n "$by" ] || by="$who"
+         emit_event "CANCEL[$ROW_OWNER] $cancel_id $ROW_TARGET $cancel_reason$suffix (by $by)"; echo "취소: $cancel_id ($ROW_TARGET)"; exit 0 ;;
+    1) die "원장 잠금을 못 얻었다: $LEDGER_LOCK" 7 ;;
+    3) die "owner 가 달라 취소하지 않았다($cancel_id 의 owner 는 $ROW_OWNER, 요청자 $who)" 5 ;;
+    4) die "대상이 달라 취소하지 않았다($cancel_id 의 대상은 $ROW_TARGET, 요청 $cancel_target)" 5 ;;
+    *) die "진행 중인 지시가 없다: $cancel_id" 5 ;;
+  esac
+fi
+
 [ "${HERDR_ENV:-}" = 1 ] || die "herdr 밖이다"
-[ $# -ge 5 ] || die "usage: agent-dispatch <대상> <지시서> <기대 산출물> <기한 분> \"<요지>\" [--owner <이름>]"
+[ $# -ge 5 ] || die "usage: agent-dispatch <대상> <지시서> <기대 산출물> <기한 분> \"<요지>\" [--owner <이름>] [--supersede <옛 ID>]"
 target="$1"; order="$2"; artifact="$3"; due_min="$4"; gist="$5"; shift 5
-owner="${COWORK_OWNER:-pm}"
-[ "${1:-}" = "--owner" ] && owner="$2"
-[ -n "$owner" ] || die "owner 가 비었다" 5
+owner="${COWORK_OWNER:-}"; supersede=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --owner) owner="${2:-}"; [ -n "$owner" ] || die "owner 가 비었다" 5; shift 2 ;;
+    --supersede) supersede="${2:-}"; shift 2 ;;
+    *) die "모르는 인자: $1" 5 ;;
+  esac
+done
+[ -n "$owner" ] || owner="$(resolve_caller_identity)"
+if [ -z "$owner" ]; then owner=pm; echo "agent-dispatch: 경고: 호출자를 알 수 없어 owner=pm 으로 기록됨(--owner 나 COWORK_OWNER 로 밝힌다)" >&2; fi
+case "$supersede" in *[[:cntrl:]]*) die "제어 문자가 있다" 5 ;; esac
 
 for field in "$target" "$order" "$artifact" "$owner"; do
   case "$field" in *[[:cntrl:]]*) die "대상·지시서·산출물·owner 에 제어 문자(탭·줄바꿈 포함)가 있다" 5 ;; esac
@@ -44,18 +113,12 @@ case "$artifact" in
   *) artifact="$(readlink -m -- "$artifact")" ;;
 esac
 
-# 교대((끝|완료))만 그룹으로, 범위·클래스만 문자 집합으로 인정한다.
-# | 없는 괄호와 여러 글자 문자 집합은 문구를 그대로 찾으려던 것일 가능성이 높다
 reject_ambiguous_regex() {
-  local rest="${1//\\?/}" set inner set_re='\[\^?[^]]+\]' group_re='\([^|()]*\)' range_re='.-.'
-  while [[ "$rest" =~ $set_re ]]; do
-    set="${BASH_REMATCH[0]}"; inner="${set:1:${#set}-2}"; inner="${inner#^}"
-    if [ "${#inner}" -ge 2 ] && [[ "$inner" != *"[:"* ]] && ! [[ "$inner" =~ $range_re ]]; then
-      die "grep: 정규식의 [$inner] 는 한 글자 일치다. 대괄호 문구는 fix:<파일>:<문구> 를 쓴다: $1" 5
-    fi
-    rest="${rest/"$set"/}"
-  done
-  if [[ "$rest" =~ $group_re ]]; then die "grep: 정규식의 (...) 는 그룹이라 문구 속 괄호와 맞지 않는다. 문구 그대로 찾으려면 fix:<파일>:<문구> 를 쓴다: $1" 5; fi
+  local why; why="$(report_regex_ambiguity "$1")" || return 0
+  case "$why" in
+    set:*) die "grep: 정규식의 [${why#set:}] 는 한 글자 일치다. 대괄호 문구는 fix:<파일>:<문구> 를 쓴다: $1" 5 ;;
+    *) die "grep: 정규식의 (...) 는 그룹이라 문구 속 괄호와 맞지 않는다. 문구 그대로 찾으려면 fix:<파일>:<문구> 를 쓴다: $1" 5 ;;
+  esac
 }
 
 validate_artifact() {
@@ -81,12 +144,22 @@ validate_artifact() {
         rc=0; grep -E -e "$phrase" /dev/null 2>/dev/null || rc=$?
         [ "$rc" -le 1 ] || die "grep: 정규식이 컴파일되지 않는다. 문구 그대로 찾으려면 fix:<파일>:<문구> 를 쓴다: $phrase" 5
         reject_ambiguous_regex "$phrase"
+        if report_regex_has_line "$file" "$phrase"; then die "grep: 정규식이 지시 전부터 보고함에 있는 줄과 일치한다(지시를 받기 전에 끝난 것으로 읽힌다). 다른 문구를 쓴다: $phrase" 5; fi
       fi ;;
     *) [ -d "$(dirname "$artifact")" ] || die "산출물 경로의 부모 폴더가 없다(문구는 fix: 로 적는다): $artifact" 5
        case "${artifact##*/}" in ?*.?*) ;; *) die "산출물 경로에 확장자가 없다(문구는 fix: 로 적는다): $artifact" 5 ;; esac ;;
   esac
 }
 validate_artifact
+
+# 대체할 옛 지시는 같은 owner 의 진행 중인 행이어야 한다(새 지시가 접수된 뒤에 닫는다)
+if [ -n "$supersede" ]; then
+  old_row="$(awk -F'\t' -v id="$supersede" '$1==id && $8 ~ /^(open|late|noart|unaccepted)$/ {print $3 "\t" $4; exit}' "$LEDGER" 2>/dev/null || true)"
+  [ -n "$old_row" ] || die "대체할 진행 중인 지시가 없다: $supersede" 5
+  old_owner="${old_row%%$'\t'*}"; old_target="${old_row#*$'\t'}"
+  [ "$old_owner" = "$owner" ] || die "owner 가 달라 대체할 수 없다($supersede 의 owner 는 $old_owner)" 5
+  [ "$old_target" = "$target" ] || die "대상이 달라 대체할 수 없다($supersede 의 대상은 $old_target, 새 지시 $target)" 5
+fi
 
 status_of() { herdr agent get "$1" 2>/dev/null | jq -r '.result.agent.agent_status // "gone"'; }
 seq_of()    { herdr agent get "$1" 2>/dev/null | jq -r '.result.agent.state_change_seq // 0'; }
@@ -119,7 +192,7 @@ remove_reserved_row() {
 }
 is_prompt_sent=0
 trap '[ "$is_prompt_sent" = 1 ] || remove_reserved_row' EXIT
-herdr agent prompt "$target" "지시서대로 수행하라: $order — $gist" >/dev/null || die "지시 전송에 실패했다: $target" 8
+herdr agent prompt "$target" "지시서대로 수행하라: $order — $gist (끝나면 한줄보고 줄 끝에 [끝:$id] 를 넣는다)" >/dev/null || die "지시 전송에 실패했다: $target" 8
 is_prompt_sent=1
 
 # 받았는지: 상태 전이(seq 증가)나 working 이 보여야 한다. 입력칸에만 남았으면 Enter 를 한 번 더.
@@ -143,6 +216,13 @@ if [ "$accepted" = 1 ]; then
       else rm -f "$tmp"; echo "agent-dispatch: 경고: $id 상태를 open 으로 못 바꿨다(unaccepted 로 남음)" >&2; fi
     else echo "agent-dispatch: 경고: 원장 잠금을 못 얻어 $id 가 unaccepted 로 남았다" >&2; fi
   } 9>"$LEDGER_LOCK"
+fi
+
+if [ "$accepted" = 1 ] && [ -n "$supersede" ]; then
+  rc=0; set_ledger_state "$supersede" replaced "$owner" "$target" || rc=$?
+  if [ "$rc" = 0 ]; then by="$(resolve_caller_identity)"; [ -n "$by" ] || by="$owner"
+    emit_event "SUPERSEDE[$owner] $supersede $ROW_TARGET -> $id (by $by)"
+  else echo "agent-dispatch: 경고: 옛 지시 $supersede 를 못 닫았다(rc $rc). agent-dispatch --cancel 로 닫는다" >&2; fi
 fi
 
 if [ "$accepted" = 1 ]; then

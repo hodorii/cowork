@@ -2,6 +2,8 @@
 # agent-events — agent-bus-watch 가 적은 사건(과 --merged 일 때 보고함 줄)을 읽은 자리부터 내보낸다.
 # 감시 도구(30분 만료)를 다시 걸어도 그 사이 사건을 잃지 않게 읽은 자리를 파일에 둔다.
 # usage: agent-events <읽는 이 이름> [--filter <정규식>] [--merged] [--next] [--reports <폴더>:<폴더>...]
+#   --filter  주면 기본 필터를 대체한다. 기본(없을 때)은 읽는 이의 [이름] 태그가 붙은 사건과 태그 없는 사건이다
+#             (GONE·BLOCKED·ERROR 등 상태 사건은 태그와 무관하게 항상 보인다). 총괄이 하위 팬 사건을 보려면 --filter 로 명시한다.
 #   기본      끝나지 않는다. 한 줄 = 사건 하나.
 #   --merged  보고함의 *-진행-한줄보고.md 새 줄도 함께 내고, 감시가 같은 줄로 만든 ATTN 은 한 번만 낸다.
 #             보고함 폴더는 --reports, 없으면 COWORK_REPORT_DIRS, 없으면 pm 보고함 4곳.
@@ -16,7 +18,7 @@ SEEN_KEEP=1000
 KEY_CHARS=260
 
 reader="${1:?usage: agent-events <읽는 이 이름> [--filter <정규식>] [--merged] [--next] [--reports <폴더>:...]}"; shift
-filter='.'; is_merged=0; is_next=0; report_dirs="${COWORK_REPORT_DIRS:-$DEFAULT_REPORT_DIRS}"
+filter=''; is_merged=0; is_next=0; report_dirs="${COWORK_REPORT_DIRS:-$DEFAULT_REPORT_DIRS}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --filter) filter="$2"; shift 2 ;;
@@ -97,12 +99,22 @@ commit() {
   fi
 }
 
+# 기본 필터: KIND[태그] 꼴 사건은 태그가 읽는 이일 때만. 태그 없는 줄(보고함 줄 포함)과 상태 사건은 항상
+passes_filter() {
+  local line="$1"
+  if [ -n "$filter" ]; then grep -qE "$filter" <<< "$line"; return; fi
+  [[ "$line" =~ ^[0-9-]+\ [0-9:]+\ ([A-Z]+)\[([^]]*)\] ]] || return 0
+  case "${BASH_REMATCH[1]}" in GONE|BLOCKED|ERROR|WATCHDOWN|START) return 0 ;; esac
+  # 읽는 이가 없는 태그(그 이름의 읽은 자리 파일이 없음)는 아무도 못 받으니 모두에게 보인다
+  [ "${BASH_REMATCH[2]}" = "$reader" ] || [ ! -e "$STATE_DIR/offset.${BASH_REMATCH[2]}" ]
+}
+
 # 필터를 먼저 건 뒤 중복을 제거한다. 필터에 걸러진 줄은 키를 남기지 않아 같은 보고의 다른 형태가 살아남는다.
 emit_pending() {
   SHOWN_KEYS=(); local i shown_any=1 key
   declare -A batch=()
   for i in "${!PENDING[@]}"; do
-    grep -qE "$filter" <<< "${PENDING[$i]}" || continue
+    passes_filter "${PENDING[$i]}" || continue
     key="${PEND_KEY[$i]}"
     if [ -n "$key" ]; then
       if grep -qx "$key" "$SEEN" || [ -n "${batch[$key]:-}" ]; then continue; fi

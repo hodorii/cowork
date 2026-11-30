@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# agent-ledger-suspects — 정규식 문제(문구 속 괄호·대괄호 집합·컴파일 실패)로 일치하지 못할 수 있는 진행 중 grep: 행을 읽기 전용으로 뽑는다.
+# 원장은 바꾸지 않는다. 구제(상태 정리·fix: 로 바꾸기)는 사람이 정한다.
+# usage: agent-ledger-suspects            출력: id  owner  target  state  이유  fix일치|fix불일치
+set -uo pipefail
+STATE_DIR="${COWORK_STATE_DIR:-$HOME/.agents/cowork/state}"
+LEDGER="$STATE_DIR/ledger.tsv"
+# shellcheck source=../lib/report-line.sh
+. "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/../lib/report-line.sh"
+
+printf '# id\towner\ttarget\tstate\t이유\tfix: 로 바꾸면\n'
+while IFS=$'\t' read -r id ts owner target order artifact due state; do
+  case "$state" in open|late|noart|unaccepted) ;; *) continue ;; esac
+  case "$artifact" in grep:*) ;; *) continue ;; esac
+  body="${artifact#grep:}"; file="${body%%:*}"; phrase="${body#*:}"
+  rc=0; grep -E -e "$phrase" /dev/null 2>/dev/null || rc=$?
+  if [ "$rc" -gt 1 ]; then why="컴파일 실패"
+  elif why="$(report_regex_ambiguity "$phrase")"; then
+    case "$why" in set:*) why="대괄호 집합" ;; *) why="괄호 그룹" ;; esac
+  else continue; fi
+  verdict=fix불일치
+  while IFS= read -r f; do
+    [ -f "$f" ] && report_has_phrase_line "$f" "$phrase" "$target" && { verdict=fix일치; break; }
+  done < <(report_files_of "$file")
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$owner" "$target" "$state" "$why" "$verdict"
+done < "$LEDGER"

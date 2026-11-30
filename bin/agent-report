@@ -11,6 +11,8 @@ set -uo pipefail
 STATE_DIR="${COWORK_STATE_DIR:-$HOME/.agents/cowork/state}"
 EVENTS="$STATE_DIR/events.log"
 LONGRUN="$STATE_DIR/longrun.tsv"
+# shellcheck source=../lib/agent-name.sh
+. "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/../lib/agent-name.sh"
 
 usage() {
   echo 'usage: agent-report blocked "<사유>" [--name <이름>]' >&2
@@ -20,10 +22,7 @@ usage() {
 }
 
 resolve_name() {
-  [ -n "$name" ] || name="${COWORK_AGENT_NAME:-}"
-  if [ -z "$name" ] && [ -n "${HERDR_PANE_ID:-}" ]; then
-    name="$(herdr agent get "$HERDR_PANE_ID" 2>/dev/null | jq -r '.result.agent.name // empty')"
-  fi
+  [ -n "$name" ] || name="$(resolve_agent_name)"
   [ -n "$name" ] || { echo "agent-report: 에이전트 이름을 모른다. --name 을 줘라" >&2; exit 3; }
 }
 
