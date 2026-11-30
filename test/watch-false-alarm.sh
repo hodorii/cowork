@@ -13,6 +13,7 @@ esac
 exit 0
 F
 chmod +x "$SB/fakebin/herdr"; export PATH="$SB/fakebin:$PATH"
+LOCKFILE_NOTE=ledger.lock
 EV="$COWORK_STATE_DIR/events.log"; LEDGER="$COWORK_STATE_DIR/ledger.tsv"
 row() { printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$@"; }
 state_of() { awk -F'\t' -v i="$1" '$1==i{print $8}' "$LEDGER"; }
@@ -26,9 +27,12 @@ row f2 "$now" pm impl-q "$SB/o.md" "grep:$rep:$phrase" "$((now+3600))" open >> "
 row f3 "$now" pm impl-q "$SB/o.md" "fix:$rep:다른 문구 끝(수정판)" "$((now+3600))" open >> "$LEDGER"
 row f4 "$now" pm impl-q "$SB/o.md" "fix:$rep:끝(a)" "$((now+3600))" open >> "$LEDGER"
 row f5 "$now" pm impl-q "$SB/o.md" "fix:$rep:공통문구 완료 보고" "$((now+3600))" open >> "$LEDGER"
+row f6 "$now" pm impl-q "$SB/o.md" "fix:$rep:복창 문구 끝났음" "$((now+3600))" open >> "$LEDGER"
+row f7 "$now" pm impl-r "$SB/o.md" "fix:$rep:날짜 접두 문구 끝남" "$((now+3600))" open >> "$LEDGER"
+row f8 "$((now+60))" pm impl-q "$SB/o.md" "fix:$rep:$phrase" "$((now+3600))" open >> "$LEDGER"
 "$BIN/agent-bus-watch" --lead lead="$SB/lead" --interval 1 & wp=$!
 sleep 2
-{ echo "- 10:00 impl-q: $phrase"; echo "- 10:01 impl-z: 공통문구 완료 보고"; echo "- 10:02 x: 끝(a)"; } >> "$rep"
+{ echo "- 10:00 impl-q: $phrase"; echo "- 10:01 impl-z: 공통문구 완료 보고"; echo "- 10:02 impl-q: 끝(a)"; echo "- 10:03 lead: impl-q 에게 '복창 문구 끝났음' 이라 쓰라고 지시함"; echo "- 11-30 10:04 impl-r: 날짜 접두 문구 끝남"; } >> "$rep"
 sleep 4
 check "T1 fix: 문구 DONE" done "$(state_of f1)"
 check "T1 DONE 사건 1회" 1 "$(grep -c 'DONE\[pm\] f1 ' "$EV")"
@@ -36,6 +40,9 @@ check "T1 같은 문구 grep: 는 정규식 그룹이라 안 맞음(기존 동�
 check "T1 다른 문구는 안 맞음" open "$(state_of f3)"
 check "T1 6자 미만 문구는 인정 안 함" open "$(state_of f4)"
 check "T1 대상 이름 없는 줄은 인정 안 함" open "$(state_of f5)"
+check "T1 복창 줄(작성자 자리 아님)은 인정 안 함" open "$(state_of f6)"
+check "T1 날짜 접두가 붙은 작성자 줄은 인정" done "$(state_of f7)"
+check "T1 지시(ts) 뒤에 바뀌지 않은 파일은 인정 안 함" open "$(state_of f8)"
 check "T1 STALL·NOART 0" 0 "$(grep -cE 'STALL\[pm\] f1|NOART\[pm\] f1' "$EV")"
 echo "- 10:03 impl-q: 공통문구 완료 보고" >> "$rep"; sleep 3
 check "대상 이름이 있는 줄이면 인정" done "$(state_of f5)"
@@ -53,7 +60,7 @@ row noart "$old" pm impl-q "$SB/o.md" "$SB/out/never2.md" "$((now+3600))" open >
 # 감시가 대상 화면을 읽는 동안(원장을 읽은 뒤, 다시 쓰기 전) 사람이 hand 행을 손으로 고친다
 cat > "$COWORK_STATE_DIR/on-read.sh" <<S
 #!/usr/bin/env bash
-sed -i 's/^\(hand\t.*\)\topen\$/\1\tclosed/' "$LEDGER"
+flock "$COWORK_STATE_DIR/ledger.lock" sed -i 's/^\(hand\t.*\)\topen\$/\1\tclosed/' "$LEDGER"
 S
 chmod +x "$COWORK_STATE_DIR/on-read.sh"
 order="$SB/order.md"; echo 지시 > "$order"
@@ -71,4 +78,17 @@ check "T10 할당 ID 중복 없음" 0 "$(cut -f1 "$LEDGER" | sort | uniq -d | wc
 check "T10 손 편집 보존" closed "$(state_of hand)"
 check "T10 감시가 쓴 변경도 반영(DONE)" 8 "$(awk -F'\t' '$8=="done"' "$LEDGER" | wc -l)"
 check "T10 모든 행이 8열" 0 "$(awk -F'\t' 'NF!=8' "$LEDGER" | wc -l)"
+
+# 잠금이 걸려 있는 동안 감시는 원장을 다시 쓰지 않는다(풀리면 쓴다)
+new_sandbox; mkdir -p "$SB/lead" "$SB/out"
+EV="$COWORK_STATE_DIR/events.log"; LEDGER="$COWORK_STATE_DIR/ledger.tsv"
+now="$(date +%s)"; row lk1 "$((now - 10))" pm impl-q "$SB/o.md" "$SB/out/lk.md" "$((now+3600))" open > "$LEDGER"
+flock "$COWORK_STATE_DIR/ledger.lock" sleep 5 & holder=$!
+sleep 0.5
+"$BIN/agent-bus-watch" --lead lead="$SB/lead" --interval 1 & wp=$!
+touch "$SB/out/lk.md"; sleep 3
+check "잠금 중에는 원장이 안 바뀜" open "$(state_of lk1)"
+wait "$holder" 2>/dev/null; sleep 3
+check "잠금이 풀리면 반영" done "$(state_of lk1)"
+kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null
 finish
