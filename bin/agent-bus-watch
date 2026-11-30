@@ -7,14 +7,18 @@
 #       STALL[owner] longrun: agent-report longrun 으로 등록한 진행 파일이 기대 간격 넘게 안 변함
 #       DONE(대장 산출물 도착) NOART(멈췄는데 산출물 없음) OVERDUE(기한 초과) UNACCEPTED(접수 안 됨)
 set -uo pipefail
+# shellcheck source=../lib/report-line.sh
+. "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/../lib/report-line.sh"
 
 STATE_DIR="${COWORK_STATE_DIR:-$HOME/.agents/cowork/state}"
 LEDGER="$STATE_DIR/ledger.tsv"
+LEDGER_LOCK="$STATE_DIR/ledger.lock"
+LOCK_WAIT_SEC="${COWORK_LOCK_WAIT_SEC:-2}"
 LONGRUN="$STATE_DIR/longrun.tsv"
 EVENTS="$STATE_DIR/events.log"
 INTERVAL=20
 STALL_SEC=180
-NOART_SEC=300
+NOART_SEC="${COWORK_NOART_SEC:-300}"
 STALL_TARGET_SEC="${COWORK_STALL_SEC:-1200}"
 ATTN_RE='사용자 결정|사용자 확인|사용자·pm|pm 보고|결정 필요|확인 필요|\[이상\]|실패|막힘|막혔|접수 안 됨'
 
@@ -29,13 +33,44 @@ while [ $# -gt 0 ]; do
 done
 mkdir -p "$STATE_DIR"; touch "$LEDGER" "$EVENTS"
 
+# 원장 상태 변경과 그에 딸린 사건은 반영(잠금 안 쓰기)에 성공한 뒤에, 실제로 반영된 변경의 사건만 낸다
+PEND_CH="$(mktemp)"; PEND_EV="$(mktemp)"; APPLIED="$(mktemp)"
+trap 'rm -f "$PEND_CH" "$PEND_EV" "$APPLIED"' EXIT
+US=$'\037'
+# queue_event "<id>|<ts>|<이전 상태>" 메시지  (키가 - 면 상태 변경 없는 사건)
+queue_event() { local key="$1"; shift; printf '%s%s%s %s\n' "$key" "$US" "$(date '+%m-%d %H:%M:%S')" "$*" >> "$PEND_EV"; }
+# 반영된 키(APPLIED)의 사건과 키가 - 인 사건만 낸다. 반영 안 된 변경은 다음 바퀴에 다시 판정해 다시 큐에 들어온다
+flush_events() {
+  [ -s "$PEND_EV" ] && awk -F"$US" -v applied="$APPLIED" 'BEGIN{while((getline l < applied) > 0) ok[l]=1} $1=="-" || ($1 in ok){print $2}' "$PEND_EV" >> "$EVENTS"
+  : > "$PEND_EV"; : > "$APPLIED"
+}
+# 읽은 뒤 덧붙거나 손으로 고친 줄을 잃지 않도록, 잠금 안에서 원장을 다시 읽어 상태 칸만 바꾸고
+# 같은 폴더의 임시 파일을 mv 로 바꿔 넣는다(쓰는 도중 읽는 쪽이 잘린 파일을 보지 않는다). 잠금은 별도 파일이라 inode 가 바뀌어도 유지된다.
+# 잠금을 못 얻으면 1, awk 실패 시 원장을 그대로 두고 2
+apply_pending_changes() {
+  local tmp rc=0
+  {
+    flock -w "$LOCK_WAIT_SEC" 9 || return 1
+    : > "$APPLIED"
+    tmp="$(mktemp "$STATE_DIR/.ledger.XXXXXX")"
+    if awk -F'\t' -v OFS='\t' -v applied="$APPLIED" 'NR==FNR{k=$1 "|" $2 "|" $3; to[k]=$4; next} {k=$1 "|" $2 "|" $8; if(k in to){print k > applied; $8=to[k]} print}' "$PEND_CH" "$LEDGER" > "$tmp" && [ -s "$tmp" ]; then
+      chmod --reference="$LEDGER" "$tmp"; mv -f "$tmp" "$LEDGER"
+    else rm -f "$tmp"; : > "$APPLIED"; rc=2; fi
+  } 9>"$LEDGER_LOCK"
+  if [ "$rc" != 0 ]; then
+    [ -n "${APPLY_ERR_EMITTED:-}" ] || { emit "ERROR 원장 재기록 실패(awk). 원장은 그대로 두고 다음 바퀴에 다시 시도"; APPLY_ERR_EMITTED=1; }
+    return "$rc"
+  fi
+  : > "$PEND_CH"
+}
+
 emit() { printf '%s %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >> "$EVENTS"; }
 newest_report() { ls -t "$1"/*-진행-한줄보고.md 2>/dev/null | head -1; }
 lines_of() { [ -f "$1" ] && wc -l < "$1" || echo 0; }
 
 declare -A SIG_AT SIG_SEEN STALL_FIRED
 EV_SEEN=0; FIRST_PASS=1
-declare -A PREV_STATUS SEEN_FILE ACK_FILE ACK_LINES STALL_SINCE STALL_SENT IDLE_SINCE
+declare -A TRANS_AT UNACC_ALERT_AT PREV_STATUS SEEN_FILE ACK_FILE ACK_LINES STALL_SINCE STALL_SENT IDLE_SINCE
 # 시작 때 이미 있던 보고함 줄은 읽은 것으로 친다. 나중에 생긴 파일은 0 줄부터 본다.
 for lead in "${!LEAD_DIR[@]}"; do
   for rf in "${LEAD_DIR[$lead]}"/*-진행-한줄보고.md; do [ -f "$rf" ] && SEEN_FILE[$rf]="$(lines_of "$rf")"; done
@@ -82,6 +117,7 @@ while true; do
   for name in "${!CUR[@]}"; do
     st="${CUR[$name]}"; prev="${PREV_STATUS[$name]:-}"
     case "$st" in blocked|waiting) [ "$prev" != "$st" ] && emit "BLOCKED $name 승인·질문 대기" ;; esac
+    [ "$st" = working ] && [ -n "$prev" ] && [ "$prev" != working ] && TRANS_AT[$name]="$now"
     if [ "$st" = working ]; then unset 'IDLE_SINCE[$name]'; else : "${IDLE_SINCE[$name]:=$now}"; fi
   done
   # 소멸은 이름이 아니라 팬으로 본다(이름은 일이 바뀌면 바뀐다)
@@ -136,7 +172,7 @@ while true; do
       target_re="(^|[^a-z0-9_-])${target}([^a-z0-9_-]|\$)"
       signaled=0
       if [ -n "$new_events" ] && grep -qE -- "$target_re" <<< "$new_events"; then signaled=1; fi
-      dirs=("${LEAD_DIR[@]}"); case "$artifact" in grep:*) gf="${artifact#grep:}"; dirs+=("$(dirname "${gf%%:*}")") ;; esac
+      dirs=("${LEAD_DIR[@]}"); case "$artifact" in grep:*|fix:*) gf="${artifact#*:}"; dirs+=("$(dirname "${gf%%:*}")") ;; esac
       for d in "${dirs[@]}"; do
         for rf in "$d"/*-진행-한줄보고.md; do
           [ -f "$rf" ] || continue
@@ -162,44 +198,53 @@ while true; do
   FIRST_PASS=0
 
   # 대장: 완료는 상태가 아니라 산출물로 판정한다
-  if [ -s "$LEDGER" ]; then
-    tmp="$(mktemp)"; changed=0
+  is_ledger_ready=1
+  if [ -s "$PEND_CH" ]; then
+    if apply_pending_changes; then flush_events; else is_ledger_ready=0; fi
+  fi
+  if [ "$is_ledger_ready" = 1 ] && [ -s "$LEDGER" ]; then
     while IFS=$'\t' read -r id ts owner target order artifact due state; do
       [ -n "$id" ] || continue
+      old_state="$state"
       case "$state" in open|late|noart|unaccepted)
         arrived=0
         case "$artifact" in
-          grep:*) gf="${artifact#grep:}"; gp="${gf#*:}"; gf="${gf%%:*}"
+          grep:*|fix:*)
+                  # grep: 은 정규식, fix: 는 고정 문자열(문구 최소 6자, 대상 이름이 든 줄만 인정. 팬 ID·결과 파일은 면제)
+                  mode="${artifact%%:*}"; gf="${artifact#*:}"; gp="${gf#*:}"; gf="${gf%%:*}"
                   # 보고함은 날짜별 파일이 함께 쓰이므로 같은 폴더의 보고함 파일을 모두 본다
-                  case "$gf" in *-진행-한줄보고.md) gfs=("$(dirname "$gf")"/*-진행-한줄보고.md) ;; *) gfs=("$gf") ;; esac
+                  case "$gf" in *-진행-한줄보고.md) gfs=("${gf%/*}"/*-진행-한줄보고.md) ;; *) gfs=("$gf") ;; esac
                   for g1 in "${gfs[@]}"; do
-                    [ -f "$g1" ] && [ "$(stat -c %Y "$g1")" -ge "$ts" ] && grep -qE "$gp" "$g1" && arrived=1
+                    [ -f "$g1" ] && [ "$(stat -c %Y "$g1")" -ge "$ts" ] || continue
+                    if [ "$mode" = fix ]; then
+                      report_phrase_is_specific "$gp" "$target" && report_has_phrase_line "$g1" "$gp" "$target" && arrived=1
+                    else
+                      grep -qE -e "$gp" "$g1" && arrived=1
+                    fi
                   done ;;
           *) [ -e "$artifact" ] && [ "$(stat -c %Y "$artifact")" -ge "$ts" ] && arrived=1 ;;
         esac
         st="${CUR[$target]:-gone}"
-        if [ "$arrived" = 1 ]; then emit "DONE[$owner] $id $target 산출물 도착: $artifact"; state=done; changed=1
+        if [ "$arrived" = 1 ]; then queue_event "$id|$ts|$old_state" "DONE[$owner] $id $target 산출물 도착: $artifact"; state=done
         elif [ "$state" = unaccepted ]; then
-          [ "$st" = working ] && { state=open; changed=1; } || { [ $((now - ts)) -ge 60 ] && [ $(( (now - ts) % 600 )) -lt "$INTERVAL" ] && emit "UNACCEPTED[$owner] $id $target 지시가 접수되지 않음"; }
+          # 지시 뒤에 working 전이를 봤을 때만(10분 안에서) 접수된 것으로 본다. 아니면 경보만 낸다
+          if [ "$st" = working ] && [ "${TRANS_AT[$target]:-0}" -ge "$ts" ] && [ $((now - ts)) -lt 600 ]; then state=open
+          elif [ $((now - ts)) -ge 60 ] && [ $((now - ${UNACC_ALERT_AT[$id]:-0})) -ge 600 ]; then
+            queue_event - "UNACCEPTED[$owner] $id $target 지시가 접수되지 않음"; UNACC_ALERT_AT[$id]="$now"
+          fi
         elif [ "$state" = open ] && [ "$st" != working ] && [ -n "${IDLE_SINCE[$target]:-}" ] && [ $((now - IDLE_SINCE[$target])) -ge "$NOART_SEC" ] && [ $((now - ts)) -ge "$NOART_SEC" ]; then
           # 턴은 끝났어도 배경 셸(빌드·시험)이 돌고 있으면 일하는 중이다
           # 하위 팬에 맡기고 기다리는 중이어도(그 대상이 낸 열린 지시가 대장에 있음) 일하는 중이다
           if awk -F'\t' -v o="$target" '$3==o && $8=="open"{f=1} END{exit !f}' "$LEDGER"; then IDLE_SINCE[$target]="$now"
           elif herdr agent read "$target" --source visible 2>/dev/null | tail -6 | grep -qE '[0-9]+ shells?( still running)?'; then IDLE_SINCE[$target]="$now"
-          else emit "NOART[$owner] $id $target 멈췄는데($st) 산출물 없음: $artifact"; state=noart; changed=1; fi
+          else queue_event "$id|$ts|$old_state" "NOART[$owner] $id $target 멈췄는데($st) 산출물 없음: $artifact"; state=noart; fi
         elif [ "$state" != late ] && [ "$now" -ge "$due" ]; then
-          emit "OVERDUE[$owner] $id $target 기한 초과($st): $artifact"; state=late; changed=1
+          queue_event "$id|$ts|$old_state" "OVERDUE[$owner] $id $target 기한 초과($st): $artifact"; state=late
         fi ;;
       esac
-      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$ts" "$owner" "$target" "$order" "$artifact" "$due" "$state" >> "$tmp"
+      [ "$state" = "$old_state" ] || printf '%s\t%s\t%s\t%s\n' "$id" "$ts" "$old_state" "$state" >> "$PEND_CH"
     done < "$LEDGER"
-    # 감시 도는 사이 대장에 덧붙은 줄을 잃지 않는다
-    if [ "$changed" = 1 ]; then
-      total="$(wc -l < "$LEDGER")"; done_n="$(wc -l < "$tmp")"
-      [ "$total" -gt "$done_n" ] && tail -n "$((total - done_n))" "$LEDGER" >> "$tmp"
-      cat "$tmp" > "$LEDGER"
-    fi
-    rm -f "$tmp"
+    if [ -s "$PEND_CH" ]; then apply_pending_changes && flush_events; else flush_events; fi
   fi
   sleep "$INTERVAL"
 done
