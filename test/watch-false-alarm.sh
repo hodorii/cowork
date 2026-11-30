@@ -118,6 +118,8 @@ EV="$COWORK_STATE_DIR/events.log"; LEDGER="$COWORK_STATE_DIR/ledger.tsv"
 now="$(date +%s)"
 row u1 "$now" pm impl-q "$SB/o.md" "$SB/out/u1.md" "$((now+3600))" unaccepted > "$LEDGER"
 row u2 "$((now-700))" pm impl-w "$SB/o.md" "$SB/out/u2.md" "$((now+3600))" unaccepted >> "$LEDGER"
+row u3 "$now" pm impl-w "$SB/o.md" "$SB/out/u3.md" "$((now+3600))" unaccepted >> "$LEDGER"
+row u4 "$((now-700))" pm impl-q "$SB/o.md" "$SB/out/u4.md" "$((now+3600))" unaccepted >> "$LEDGER"
 "$BIN/agent-bus-watch" --lead lead="$SB/lead" --interval 1 & wp=$!
 sleep 3
 check "C2 상태 전이를 못 봤으면 open 으로 안 올림" unaccepted "$(state_of u1)"
@@ -125,5 +127,7 @@ check "C2 10분 넘은 예약은 대상이 working 이어도 open 으로 안 올
 check "C2 10분 넘은 예약은 UNACCEPTED 경보" 1 "$(grep -c 'UNACCEPTED\[pm\] u2 ' "$EV")"
 touch "$COWORK_STATE_DIR/go-working"; sleep 3
 check "C2 지시 뒤 working 전이를 보면 open" open "$(state_of u1)"
+check "C2 계속 working 이던 대상은 전이를 못 봤으니 open 으로 안 올림" unaccepted "$(state_of u3)"
+check "C2 전이를 봐도 10분 넘은 예약은 open 으로 안 올림" unaccepted "$(state_of u4)"
 kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null
 finish
