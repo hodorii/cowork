@@ -103,4 +103,28 @@ echo impl-me > "$COWORK_STATE_DIR/fake-name"; row o9 "$now" impl-me impl-q "$ord
 env -u COWORK_OWNER HERDR_PANE_ID=p7 "$BIN/agent-dispatch" --cancel o9 "팬 이름이 신원" --target impl-q >/dev/null 2>&1
 check "--cancel 신원도 팬 이름" cancelled "$(state_of o9)"
 rm -f "$COWORK_STATE_DIR/fake-name"
+
+# 이름 없는 팬: owner 는 팬 ID, 팬 ID 도 없으면 pm + 경고
+rm -f "$COWORK_STATE_DIR/fake-name"
+env -u COWORK_OWNER HERDR_PANE_ID=w2:p79 "$BIN/agent-dispatch" impl-q "$order" "$SB/out/nn1.md" 30 요지 >/dev/null 2>&1
+check "이름 없는 팬의 owner 는 팬 ID" "w2:p79" "$(tail -1 "$LEDGER" | cut -f3)"
+err="$(env -u COWORK_OWNER -u HERDR_PANE_ID "$BIN/agent-dispatch" impl-q "$order" "$SB/out/nn2.md" 30 요지 2>&1 >/dev/null)"
+check "이름도 팬 ID 도 없으면 pm" pm "$(tail -1 "$LEDGER" | cut -f3)"
+check "pm 폴백은 경고" 1 "$(grep -c 'owner=pm 으로 기록됨' <<< "$err")"
+nn_id="$(env -u COWORK_OWNER HERDR_PANE_ID=w2:p79 "$BIN/agent-dispatch" impl-q "$order" "$SB/out/nn3.md" 30 요지 2>&1 | sed -n 's/.*(\(.*\)), 산출물.*/\1/p')"
+env -u COWORK_OWNER HERDR_PANE_ID=w2:p79 "$BIN/agent-dispatch" --cancel "$nn_id" "팬 ID 신원" --target impl-q >/dev/null 2>&1
+check "팬 ID 가 신원이면 자기 지시를 취소" cancelled "$(state_of "$nn_id")"
+
+# CANCEL·SUPERSEDE 사건 끝에 (by <호출자>)
+echo impl-me > "$COWORK_STATE_DIR/fake-name"
+row b1 "$now" impl-me impl-q "$order" "$SB/out/b1.md" "$((now+3600))" open >> "$LEDGER"
+env -u COWORK_OWNER HERDR_PANE_ID=p7 "$BIN/agent-dispatch" --cancel b1 "by 확인" --target impl-q >/dev/null 2>&1
+check "CANCEL 사건 끝에 (by 이름)" 1 "$(grep -c 'CANCEL\[impl-me\] b1 .*(by impl-me)$' "$EVL")"
+row b2 "$now" impl-me impl-q "$order" "$SB/out/b2.md" "$((now+3600))" open >> "$LEDGER"
+env -u COWORK_OWNER HERDR_PANE_ID=p7 "$BIN/agent-dispatch" impl-q "$order" "$SB/out/b2n.md" 30 요지 --supersede b2 >/dev/null 2>&1
+check "SUPERSEDE 사건 끝에 (by 이름)" 1 "$(grep -c 'SUPERSEDE\[impl-me\] b2 .*(by impl-me)$' "$EVL")"
+rm -f "$COWORK_STATE_DIR/fake-name"
+row b3 "$now" w2:p79 impl-q "$order" "$SB/out/b3.md" "$((now+3600))" open >> "$LEDGER"
+env -u COWORK_OWNER HERDR_PANE_ID=w2:p79 "$BIN/agent-dispatch" --cancel b3 "이름 없음" --target impl-q >/dev/null 2>&1
+check "이름이 없으면 (by 팬 ID)" 1 "$(grep -c 'CANCEL\[w2:p79\] b3 .*(by w2:p79)$' "$EVL")"
 finish
