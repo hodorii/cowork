@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# agent-bus-watch 오경보 1단계: fix: 고정 문자열 판정(T1), 원장 동시 변경 보존(T10)
+source "$(dirname "$0")/lib.sh"
+new_sandbox
+mkdir -p "$SB/fakebin" "$SB/lead"
+cat > "$SB/fakebin/herdr" <<'F'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "agent list") echo '{"result":{"agents":[{"name":"impl-q","pane_id":"p1","agent_status":"idle"},{"name":"lead","pane_id":"p2","agent_status":"idle"}]}}' ;;
+  "agent get") echo '{"result":{"agent":{"agent_status":"working","state_change_seq":1}}}' ;;
+  "agent read") [ -x "$COWORK_STATE_DIR/on-read.sh" ] && "$COWORK_STATE_DIR/on-read.sh" ;;
+esac
+exit 0
+F
+chmod +x "$SB/fakebin/herdr"; export PATH="$SB/fakebin:$PATH"
+EV="$COWORK_STATE_DIR/events.log"; LEDGER="$COWORK_STATE_DIR/ledger.tsv"
+row() { printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$@"; }
+state_of() { awk -F'\t' -v i="$1" '$1==i{print $8}' "$LEDGER"; }
+
+# T1: 문구 속 괄호는 fix: 로는 맞고 grep: 로는 안 맞는다
+now="$(date +%s)"
+rep="$SB/lead/20261130-진행-한줄보고.md"; : > "$rep"
+phrase='백업 메일 재임시저장(수정판) 끝'
+row f1 "$now" pm impl-q "$SB/o.md" "fix:$rep:$phrase" "$((now+3600))" open > "$LEDGER"
+row f2 "$now" pm impl-q "$SB/o.md" "grep:$rep:$phrase" "$((now+3600))" open >> "$LEDGER"
+row f3 "$now" pm impl-q "$SB/o.md" "fix:$rep:다른 문구 끝(수정판)" "$((now+3600))" open >> "$LEDGER"
+row f4 "$now" pm impl-q "$SB/o.md" "fix:$rep:끝(a)" "$((now+3600))" open >> "$LEDGER"
+row f5 "$now" pm impl-q "$SB/o.md" "fix:$rep:공통문구 완료 보고" "$((now+3600))" open >> "$LEDGER"
+"$BIN/agent-bus-watch" --lead lead="$SB/lead" --interval 1 & wp=$!
+sleep 2
+{ echo "- 10:00 impl-q: $phrase"; echo "- 10:01 impl-z: 공통문구 완료 보고"; echo "- 10:02 x: 끝(a)"; } >> "$rep"
+sleep 4
+check "T1 fix: 문구 DONE" done "$(state_of f1)"
+check "T1 DONE 사건 1회" 1 "$(grep -c 'DONE\[pm\] f1 ' "$EV")"
+check "T1 같은 문구 grep: 는 정규식 그룹이라 안 맞음(기존 동작 유지)" open "$(state_of f2)"
+check "T1 다른 문구는 안 맞음" open "$(state_of f3)"
+check "T1 6자 미만 문구는 인정 안 함" open "$(state_of f4)"
+check "T1 대상 이름 없는 줄은 인정 안 함" open "$(state_of f5)"
+check "T1 STALL·NOART 0" 0 "$(grep -cE 'STALL\[pm\] f1|NOART\[pm\] f1' "$EV")"
+echo "- 10:03 impl-q: 공통문구 완료 보고" >> "$rep"; sleep 3
+check "대상 이름이 있는 줄이면 인정" done "$(state_of f5)"
+kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null
+
+# T10: 감시가 원장을 다시 쓰는 동안 dispatch 덧붙임 200회와 손 편집 1건이 보존된다
+new_sandbox; mkdir -p "$SB/lead" "$SB/out"
+EV="$COWORK_STATE_DIR/events.log"; LEDGER="$COWORK_STATE_DIR/ledger.tsv"
+export HERDR_ENV=1 COWORK_NOART_SEC=1
+now="$(date +%s)"; old=$((now - 10))
+: > "$LEDGER"
+for i in 1 2 3 4 5 6 7 8; do row "d$i" "$old" pm impl-q "$SB/o.md" "$SB/out/a$i.md" "$((now+3600))" open >> "$LEDGER"; done
+row hand "$old" pm impl-q "$SB/o.md" "$SB/out/never.md" "$((now+3600))" open >> "$LEDGER"
+row noart "$old" pm impl-q "$SB/o.md" "$SB/out/never2.md" "$((now+3600))" open >> "$LEDGER"
+# 감시가 대상 화면을 읽는 동안(원장을 읽은 뒤, 다시 쓰기 전) 사람이 hand 행을 손으로 고친다
+cat > "$COWORK_STATE_DIR/on-read.sh" <<S
+#!/usr/bin/env bash
+sed -i 's/^\(hand\t.*\)\topen\$/\1\tclosed/' "$LEDGER"
+S
+chmod +x "$COWORK_STATE_DIR/on-read.sh"
+order="$SB/order.md"; echo 지시 > "$order"
+"$BIN/agent-bus-watch" --lead lead="$SB/lead" --interval 1 & wp=$!
+( for i in 1 2 3 4 5 6 7 8; do sleep 1; touch "$SB/out/a$i.md"; done ) &
+for w in $(seq 1 20); do
+  ( for j in $(seq 1 10); do "$BIN/agent-dispatch" impl-q "$order" "$SB/out/r-$w-$j.md" 30 요지 >/dev/null 2>&1; done ) &
+done
+wait $! 2>/dev/null; sleep 1
+for _ in $(seq 1 60); do pgrep -f "agent-dispatch impl-q $order" >/dev/null || break; sleep 1; done
+sleep 4
+kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null
+check "T10 덧붙임 행 손실 0" 200 "$(grep -c "r-[0-9]*-[0-9]*\.md" "$LEDGER")"
+check "T10 할당 ID 중복 없음" 0 "$(cut -f1 "$LEDGER" | sort | uniq -d | wc -l)"
+check "T10 손 편집 보존" closed "$(state_of hand)"
+check "T10 감시가 쓴 변경도 반영(DONE)" 8 "$(awk -F'\t' '$8=="done"' "$LEDGER" | wc -l)"
+check "T10 모든 행이 8열" 0 "$(awk -F'\t' 'NF!=8' "$LEDGER" | wc -l)"
+finish
