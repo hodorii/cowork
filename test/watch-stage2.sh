@@ -5,7 +5,7 @@ new_sandbox
 mkdir -p "$SB/fakebin" "$SB/lead" "$SB/out"
 cat > "$SB/fakebin/herdr" <<'F'
 #!/usr/bin/env bash
-[ "$1 $2" = "agent list" ] && echo '{"result":{"agents":[{"name":"impl-q","pane_id":"p1","agent_status":"idle"},{"name":"lead-x","pane_id":"p2","agent_status":"idle"}]}}'
+[ "$1 $2" = "agent list" ] && echo '{"result":{"agents":[{"name":"impl-q","pane_id":"p1","agent_status":"idle"},{"name":"lead-x","pane_id":"p2","agent_status":"idle"},{"name":"impl-w","pane_id":"p3","agent_status":"working"}]}}'
 exit 0
 F
 chmod +x "$SB/fakebin/herdr"; export PATH="$SB/fakebin:$PATH"
@@ -52,7 +52,7 @@ for case_ in young old; do
   export COWORK_STALL_SEC=3 COWORK_NOART_SEC=1
   now="$(date +%s)"; sub_ts="$now"; [ "$case_" = old ] && sub_ts=$((now - 4000))
   row dl1 "$((now - 10))" pm lead-x "$SB/o.md" "$SB/out/dl1.md" "$((now+3600))" open > "$LEDGER"
-  row dl2 "$sub_ts" lead-x impl-q "$SB/o.md" "$SB/out/dl2.md" "$((now+3600))" open >> "$LEDGER"
+  row dl2 "$sub_ts" lead-x impl-w "$SB/o.md" "$SB/out/dl2.md" "$((now+3600))" open >> "$LEDGER"
   "$BIN/agent-bus-watch" --lead lead="$SB/lead" --interval 1 & wp=$!
   sleep 7
   kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null

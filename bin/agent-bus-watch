@@ -79,6 +79,29 @@ done
 EV_SEEN="$(lines_of "$EVENTS")"
 emit "START 감시 시작 (총괄: ${!LEAD_DIR[*]})"
 
+# 완료 표식 [끝:<ID>]: 보고함 파일의 새 줄만 읽어 표식을 본 시각을 기록한다. 시작 때 이미 있던 줄은 시작 시각으로 본다
+# (그 전에 만든 지시는 인정하고, 지시 전에 미리 적힌 표식은 지시 시각보다 앞서 인정하지 않는다)
+declare -A TOKEN_AT TOK_SIZE TOK_LINES
+WATCH_START="$(date +%s)"; IS_FIRST_SCAN=1
+scan_done_tokens() {
+  local -A dir_seen=(); local d f sz n seen_at tok
+  local -a files=()
+  for d in "${LEAD_DIR[@]}"; do dir_seen[$d]=1; done
+  if [ -s "$LEDGER" ]; then
+    while IFS= read -r d; do dir_seen["$(dirname "${d%%:*}")"]=1; done < <(awk -F'\t' '$8 ~ /^(open|late|noart|unaccepted)$/ && $6 ~ /^(grep|fix):/ {sub(/^[a-z]+:/, "", $6); print $6}' "$LEDGER")
+  fi
+  for d in "${!dir_seen[@]}"; do for f in "$d"/*-진행-한줄보고.md; do [ -f "$f" ] && files+=("$f"); done; done
+  [ "${#files[@]}" -gt 0 ] || { IS_FIRST_SCAN=0; return 0; }
+  while IFS=$'\t' read -r f sz; do
+    [ "${TOK_SIZE[$f]:-}" = "$sz" ] && continue
+    n="${TOK_LINES[$f]:-0}"; [ "$sz" -lt "${TOK_SIZE[$f]:-0}" ] && n=0
+    seen_at="$now"; [ "$IS_FIRST_SCAN" = 1 ] && [ -z "${TOK_SIZE[$f]+x}" ] && seen_at="$WATCH_START"
+    while IFS= read -r tok; do tok="${tok#\[끝:}"; TOKEN_AT["${tok%\]}"]="$seen_at"; done < <(sed -n "$((n + 1)),\$p" "$f" | grep -oE '\[끝:[A-Za-z0-9._-]+\]')
+    TOK_LINES[$f]="$(wc -l < "$f")"; TOK_SIZE[$f]="$sz"
+  done < <(stat -c $'%n\t%s' -- "${files[@]}" 2>/dev/null)
+  IS_FIRST_SCAN=0
+}
+
 # agent-report longrun 으로 등록된 배경 장시간 작업: 진행 파일(없으면 등록 시각)이 every 넘게 안 변하면 STALL.
 # 매 바퀴 비용을 줄이려고 파일 시각은 stat 한 번으로 모아 읽는다.
 declare -A LONGRUN_FIRED
@@ -188,7 +211,8 @@ while true; do
       done
       # 같은 파일을 대장 줄마다 다시 읽지 않도록 줄 수 갱신은 아래에서 한꺼번에 한다
       if [ "$signaled" = 1 ]; then SIG_AT[$id]="$now"; unset 'STALL_FIRED[$id]'; fi
-      if [ $((now - SIG_AT[$id])) -ge "$STALL_TARGET_SEC" ] && [ -z "${STALL_FIRED[$id]:-}" ]; then
+      # 대상이 하위 팬에 맡기고 기다리는 중이면(60분 상한) 유예한다. NOART 와 같은 함수를 쓴다
+      if [ $((now - SIG_AT[$id])) -ge "$STALL_TARGET_SEC" ] && [ -z "${STALL_FIRED[$id]:-}" ] && ! report_has_open_delegation "$LEDGER" "$target" "$now"; then
         emit "STALL[$owner] $id $target 할당 뒤 $(((now - SIG_AT[$id]) / 60))분째 한줄보고·사건이 없음(${CUR[$target]:-gone}): $order"
         STALL_FIRED[$id]=1
       fi
@@ -197,6 +221,7 @@ while true; do
   fi
   FIRST_PASS=0
 
+  scan_done_tokens
   # 대장: 완료는 상태가 아니라 산출물로 판정한다
   is_ledger_ready=1
   if [ -s "$PEND_CH" ]; then
@@ -208,6 +233,8 @@ while true; do
       old_state="$state"
       case "$state" in open|late|noart|unaccepted)
         arrived=0
+        # 보고함의 [끝:<ID>] 줄은 문구 판정과 OR 로 완료다. 지시(ts) 뒤에 본 표식만 인정한다
+        if [ -n "${TOKEN_AT[$id]:-}" ] && [ "${TOKEN_AT[$id]}" -ge "$ts" ]; then arrived=1; fi
         case "$artifact" in
           grep:*|fix:*)
                   # grep: 은 정규식, fix: 는 고정 문자열(문구 최소 6자, 대상 이름이 든 줄만 인정. 팬 ID·결과 파일은 면제)
@@ -235,7 +262,7 @@ while true; do
         elif [ "$state" = open ] && [ "$st" != working ] && [ -n "${IDLE_SINCE[$target]:-}" ] && [ $((now - IDLE_SINCE[$target])) -ge "$NOART_SEC" ] && [ $((now - ts)) -ge "$NOART_SEC" ]; then
           # 턴은 끝났어도 배경 셸(빌드·시험)이 돌고 있으면 일하는 중이다
           # 하위 팬에 맡기고 기다리는 중이어도(그 대상이 낸 열린 지시가 대장에 있음) 일하는 중이다
-          if awk -F'\t' -v o="$target" '$3==o && $8=="open"{f=1} END{exit !f}' "$LEDGER"; then IDLE_SINCE[$target]="$now"
+          if report_has_open_delegation "$LEDGER" "$target" "$now"; then IDLE_SINCE[$target]="$now"
           elif herdr agent read "$target" --source visible 2>/dev/null | tail -6 | grep -qE '[0-9]+ shells?( still running)?'; then IDLE_SINCE[$target]="$now"
           else queue_event "$id|$ts|$old_state" "NOART[$owner] $id $target 멈췄는데($st) 산출물 없음: $artifact"; state=noart; fi
         elif [ "$state" != late ] && [ "$now" -ge "$due" ]; then

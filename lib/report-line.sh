@@ -46,3 +46,28 @@ report_files_of() { # 지정 파일
     *) printf '%s\n' "$1" ;;
   esac
 }
+
+# 정규식 안에 여러 글자 문자 집합이나 | 없는 괄호 그룹이 있으면 0(문구를 그대로 찾으려던 것일 가능성이 높다).
+# 이유를 표준 출력에 "set:<내용>" 또는 "group" 으로 낸다. 교대((끝|완료))·범위·클래스·한 글자 집합은 정상으로 본다
+report_regex_ambiguity() { # 정규식
+  local rest="${1//\\?/}" set inner set_re='\[\^?[^]]+\]' group_re='\([^|()]*\)' range_re='.-.'
+  while [[ "$rest" =~ $set_re ]]; do
+    set="${BASH_REMATCH[0]}"; inner="${set:1:${#set}-2}"; inner="${inner#^}"
+    if [ "${#inner}" -ge 2 ] && [[ "$inner" != *"[:"* ]] && ! [[ "$inner" =~ $range_re ]]; then echo "set:$inner"; return 0; fi
+    rest="${rest/"$set"/}"
+  done
+  if [[ "$rest" =~ $group_re ]]; then echo group; return 0; fi
+  return 1
+}
+
+# 정규식이 보고함 줄(같은 폴더의 보고함 전부)이나 결과 파일에 이미 일치하면 0
+report_regex_has_line() { # 파일 정규식
+  local f
+  while IFS= read -r f; do grep -qE -e "$2" "$f" 2>/dev/null && return 0; done < <(report_files_of "$1")
+  return 1
+}
+
+# 대상이 낸 열린 하위 지시가 있으면(60분 안) 0. STALL·NOART 가 같은 유예를 쓴다. 상한을 넘기면 유예가 풀린다
+report_has_open_delegation() { # 원장 대상 현재시각
+  awk -F'\t' -v o="$2" -v now="$3" '$3==o && $8=="open" && (now - $2) < 3600 {f=1; exit} END{exit !f}' "$1"
+}
