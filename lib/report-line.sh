@@ -18,10 +18,13 @@ report_phrase_is_specific() { # 문구 대상
   [ "${#core}" -ge 6 ]
 }
 
-# 팬 ID(w1:p60 꼴)나 보고함이 아닌 결과 파일이면 대상 이름 조건을 면제한다
+# 대상이 팬 ID(w1:p60 꼴)면 0
+report_is_pane_id() { [[ "$1" =~ ^(w[0-9A-Za-z]*:)?p[0-9]+$ ]]; }
+
+# 팬 ID 대상이거나 보고함이 아닌 결과 파일이면 대상 이름 조건을 면제한다
 report_is_name_exempt() { # 파일 대상
   case "$1" in *-진행-한줄보고.md) ;; *) return 0 ;; esac
-  [[ "$2" =~ ^(w[0-9A-Za-z]*:)?p[0-9]+$ ]]
+  report_is_pane_id "$2"
 }
 
 # 문구(텍스트)에 대상 이름이 단어 경계로 들어 있으면 0

@@ -4,7 +4,7 @@
 # usage: agent-bus-watch --lead <총괄 이름>=<보고함 폴더> [--lead ...] [--interval 초] [--stall-min 분(기본 20)]
 # 사건: BLOCKED(승인 대기·agent-report blocked) GONE(소멸) STALL(총괄이 새 보고를 안 읽음) ATTN(사람 결정·이상 표식 줄)
 #       TARGETSTALL 은 STALL 로 낸다: 할당 뒤 --stall-min 동안 그 대상의 한줄보고도 사건도 없음
-#       STALL[owner] longrun: agent-report longrun 으로 등록한 진행 파일이 기대 간격 넘게 안 변함
+#       STALL[owner] longrun: agent-report longrun 으로 등록한 진행 파일이 기대 간격 넘게 안 변함(owner = 그 작업자가 대상인 진행 중 지시의 owner, 없으면 태그 없음)
 #       DONE(대장 산출물 도착) NOART(멈췄는데 산출물 없음) OVERDUE(기한 초과) UNACCEPTED(접수 안 됨)
 set -uo pipefail
 # shellcheck source=../lib/report-line.sh
@@ -79,11 +79,22 @@ done
 EV_SEEN="$(lines_of "$EVENTS")"
 emit "START 감시 시작 (총괄: ${!LEAD_DIR[*]})"
 
-# 완료 표식 [끝:<ID>]: 보고함 파일의 새 줄만 읽어 표식을 본 시각을 기록한다. 시작 때 이미 있던 줄은 시작 시각으로 본다
+# 완료 표식 [끝:<ID>]: 보고함 파일의 새 줄 가운데 줄 끝이 표식인 줄만 읽어 본 시각과 줄을 기록한다. 시작 때 이미 있던 줄은 시작 시각으로 본다
 # (그 전에 만든 지시는 인정하고, 지시 전에 미리 적힌 표식은 지시 시각보다 앞서 인정하지 않는다)
-declare -A TOKEN_AT TOK_SIZE TOK_LINES
+declare -A TOKEN_ENTRIES TOK_SIZE TOK_LINES
 WATCH_START="$(date +%s)"; IS_FIRST_SCAN=1
 declare -A ART_DIRS
+# 지시(ts) 뒤에 본, 줄 끝이 [끝:<ID>] 이고 대상 이름이 든 줄(팬 ID 대상은 이름 면제)이 있으면 1. 문구 판정과 OR 로 완료다
+token_done() { # id ts target
+  local entry at line
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    at="${entry%%|*}"; line="${entry#*|}"
+    [ "$at" -ge "$2" ] || continue
+    if report_is_pane_id "$3" || report_text_has_name "$line" "$3"; then echo 1; return; fi
+  done <<< "${TOKEN_ENTRIES[$1]}"
+  echo 0
+}
 scan_done_tokens() {
   local d f sz n seen_at tok statout
   local -a files=()
@@ -94,7 +105,9 @@ scan_done_tokens() {
     [ "${TOK_SIZE[$f]:-}" = "$sz" ] && continue
     n="${TOK_LINES[$f]:-0}"; [ "$sz" -lt "${TOK_SIZE[$f]:-0}" ] && n=0
     seen_at="$now"; [ "$IS_FIRST_SCAN" = 1 ] && [ -z "${TOK_SIZE[$f]+x}" ] && seen_at="$WATCH_START"
-    while IFS= read -r tok; do tok="${tok#\[끝:}"; TOKEN_AT["${tok%\]}"]="$seen_at"; done < <(sed -n "$((n + 1)),\$p" "$f" | grep -oE '\[끝:[A-Za-z0-9._-]+\]')
+    while IFS= read -r tok; do
+      [[ "$tok" =~ \[끝:([A-Za-z0-9._-]+)\][[:space:]]*$ ]] && TOKEN_ENTRIES["${BASH_REMATCH[1]}"]+="${seen_at}|${tok}"$'\n'
+    done < <(sed -n "$((n + 1)),\$p" "$f" | grep -E '\[끝:[A-Za-z0-9._-]+\][[:space:]]*$')
     TOK_LINES[$f]="$(wc -l < "$f")"; TOK_SIZE[$f]="$sz"
   done <<< "$statout"
   IS_FIRST_SCAN=0
@@ -105,7 +118,7 @@ scan_done_tokens() {
 declare -A LONGRUN_FIRED
 check_longrun() {
   [ -s "$LONGRUN" ] || return 0
-  local id ts owner label file every state f m i last
+  local id ts owner label file every state f m i last lr_owner
   local -a l_id=() l_ts=() l_owner=() l_label=() l_file=() l_every=()
   while IFS=$'\t' read -r id ts owner label file every state; do
     [ "$state" = active ] || continue
@@ -118,7 +131,9 @@ check_longrun() {
     last="${file_mtime[${l_file[$i]}]:-0}"
     [ "$last" -ge "${l_ts[$i]}" ] || last="${l_ts[$i]}"
     if [ $((now - last)) -ge "${l_every[$i]}" ] && [ "${LONGRUN_FIRED[${l_id[$i]}]:-}" != "$last" ]; then
-      emit "STALL[${l_owner[$i]}] longrun ${l_label[$i]} $(((now - last) / 60))분째 진행 파일 무변화: ${l_file[$i]}"
+      # 작업자 이름은 읽는 이가 아니므로, 그 작업자를 시킨 지시자(owner)의 태그로 낸다. 모르면 태그 없이(모두에게 보임)
+      lr_owner="$(awk -F'\t' -v t="${l_owner[$i]}" '$4==t && $8 ~ /^(open|late|noart|unaccepted)$/ {print $3; exit}' "$LEDGER" 2>/dev/null)"
+      emit "STALL${lr_owner:+[$lr_owner]} longrun ${l_label[$i]} $(((now - last) / 60))분째 진행 파일 무변화: ${l_file[$i]}"
       LONGRUN_FIRED[${l_id[$i]}]="$last"
     fi
   done
@@ -232,8 +247,8 @@ while true; do
       case "$state" in open|late|noart|unaccepted)
         arrived=0
         case "$artifact" in grep:*|fix:*) gd="${artifact#*:}"; gd="${gd%%:*}"; ART_DIRS["${gd%/*}"]=1 ;; esac
-        # 보고함의 [끝:<ID>] 줄은 문구 판정과 OR 로 완료다. 지시(ts) 뒤에 본 표식만 인정한다
-        if [ -n "${TOKEN_AT[$id]:-}" ] && [ "${TOKEN_AT[$id]}" -ge "$ts" ]; then arrived=1; fi
+        is_token_done=0
+        if [ -n "${TOKEN_ENTRIES[$id]:-}" ]; then is_token_done=$(token_done "$id" "$ts" "$target"); fi
         case "$artifact" in
           grep:*|fix:*)
                   # grep: 은 정규식, fix: 는 고정 문자열(문구 최소 6자, 대상 이름이 든 줄만 인정. 팬 ID·결과 파일은 면제)
@@ -252,6 +267,10 @@ while true; do
         esac
         st="${CUR[$target]:-gone}"
         if [ "$arrived" = 1 ]; then queue_event "$id|$ts|$old_state" "DONE[$owner] $id $target 산출물 도착: $artifact"; state=done
+        elif [ "$is_token_done" = 1 ]; then
+          # 보고함 완료 표식만 인정한 경우: 산출물 칸의 파일이 없으면 그 사실을 붙인다
+          missing=""; case "$artifact" in grep:*|fix:*) ;; *) [ -e "$artifact" ] || missing=" (산출물 파일 없음: $artifact)" ;; esac
+          queue_event "$id|$ts|$old_state" "DONE[$owner] $id $target 완료 표식([끝:$id]) 인정$missing"; state=done
         elif [ "$state" = unaccepted ]; then
           # 지시 뒤에 working 전이를 봤을 때만(10분 안에서) 접수된 것으로 본다. 아니면 경보만 낸다
           if [ "$st" = working ] && [ "${TRANS_AT[$target]:-0}" -ge "$ts" ] && [ $((now - ts)) -lt 600 ]; then state=open

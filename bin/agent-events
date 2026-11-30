@@ -105,7 +105,8 @@ passes_filter() {
   if [ -n "$filter" ]; then grep -qE "$filter" <<< "$line"; return; fi
   [[ "$line" =~ ^[0-9-]+\ [0-9:]+\ ([A-Z]+)\[([^]]*)\] ]] || return 0
   case "${BASH_REMATCH[1]}" in GONE|BLOCKED|ERROR|WATCHDOWN|START) return 0 ;; esac
-  [ "${BASH_REMATCH[2]}" = "$reader" ]
+  # 읽는 이가 없는 태그(그 이름의 읽은 자리 파일이 없음)는 아무도 못 받으니 모두에게 보인다
+  [ "${BASH_REMATCH[2]}" = "$reader" ] || [ ! -e "$STATE_DIR/offset.${BASH_REMATCH[2]}" ]
 }
 
 # 필터를 먼저 건 뒤 중복을 제거한다. 필터에 걸러진 줄은 키를 남기지 않아 같은 보고의 다른 형태가 살아남는다.
