@@ -64,6 +64,25 @@ check "T9 재시작해도 원래 시각(약 10초)에 확정" 1 "$(count 'NOART\
 stop
 T_NOART_GRACE=4
 
+# 확인 중에 보고함 신호(대상 이름이 든 새 줄)가 오면 확인 중을 버리고 처음부터 다시 센다(원래 시각에는 확정하지 않는다)
+T_NOART_GRACE=8
+setup impl-q:p1:idle
+row n5 "$((now - 100))" pm impl-q "$SB/o.md" "$SB/out/n5.md" "$((now+3600))" open > "$LEDGER"
+start; sleep 5; echo "- 10:00 impl-q: 진행 중" >> "$SB/lead/20261130-진행-한줄보고.md"; sleep 7
+check "신호가 오면 원래 확정 시각에도 확정하지 않음" 0 "$(count 'NOART\[pm\] n5 ')"
+sleep 6
+check "신호 뒤에도 조용하면 새 유예가 끝나 확정(영구 면제가 아님)" 1 "$(count 'NOART\[pm\] n5 ')"
+stop
+T_NOART_GRACE=4
+
+# 확정 시각에 기한도 지났으면 NOART 와 OVERDUE 를 따로 내지 않고 OVERDUE 하나만 낸다
+setup impl-q:p1:idle
+printf '%s\t%s\n' "o2|PN" "$((now - 10))" > "$COWORK_STATE_DIR/alarm.tsv"
+row o2 "$((now - 100))" pm impl-q "$SB/o.md" "$SB/out/o2.md" "$((now - 1))" open > "$LEDGER"
+start; sleep 5; stop
+check "확정 시각에 기한이 지났으면 OVERDUE 하나" 1 "$(count 'OVERDUE\[pm\] o2 ')"
+check "그때 NOART 가 따로 나지 않음" 0 "$(count 'NOART\[pm\] o2 ')"
+
 # T8: GONE·BLOCKED 는 유예 없이 즉시
 setup impl-x:p7:idle impl-b:p8:idle
 start; sleep 2.5
@@ -102,6 +121,7 @@ stop
 stall_case 숫자만 "작업 중 (0m 0s)" digits
 sleep 10
 check "T6 숫자·시간만 바뀌는 화면은 진행이 아니라 STALL" 1 "$(count 'STALL\[pm\] st ')"
+check "T6 숫자만 바뀌는 화면은 상한(장시간)이 아니라 유예 뒤 일반 STALL" 0 "$(count 'STALL\[pm\] st .*장시간')"
 stop; wait 2>/dev/null
 stall_case 글자변화 "진행 가 단계" letters
 sleep 7.5
