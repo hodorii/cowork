@@ -146,6 +146,17 @@ check "반영 못 한 변경의 DONE 은 내지 않아 DONE 은 한 번" 1 "$(gr
 check "결국 done" done "$(state_of x1)"
 kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null; wait "$holder" 2>/dev/null
 
+# 재기록은 같은 폴더의 임시 파일을 mv 로 바꿔 넣는다
+new_sandbox; mkdir -p "$SB/lead" "$SB/out"
+EV="$COWORK_STATE_DIR/events.log"; LEDGER="$COWORK_STATE_DIR/ledger.tsv"
+now="$(date +%s)"; row z1 "$((now - 5))" pm impl-q "$SB/o.md" "$SB/out/z1.md" "$((now+3600))" open > "$LEDGER"; touch "$SB/out/z1.md"
+inode0="$(stat -c %i "$LEDGER")"
+"$BIN/agent-bus-watch" --lead lead="$SB/lead" --interval 1 & wp=$!
+sleep 3
+check "원장 재기록은 mv 교체" 1 "$([ "$(stat -c %i "$LEDGER")" != "$inode0" ] && echo 1 || echo 0)"
+check "mv 교체 뒤에도 반영됨" done "$(state_of z1)"
+kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null
+
 # 재기록이 실패하면(awk 실패) 원장을 덮어쓰지 않고 사건도 안 낸다
 new_sandbox; mkdir -p "$SB/lead" "$SB/out" "$SB/awkfail"
 EV="$COWORK_STATE_DIR/events.log"; LEDGER="$COWORK_STATE_DIR/ledger.tsv"
