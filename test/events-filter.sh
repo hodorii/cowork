@@ -47,4 +47,14 @@ timeout 2 "$EV" pm --merged --next >/dev/null
 echo "- 10:10 impl-x: 작업 끝" >> "$SB/r1/20261130-진행-한줄보고.md"
 out="$(timeout 5 "$EV" pm --merged --next)"
 check "보고함 줄은 필터와 무관하게 보인다" 1 "$(grep -c 'impl-x: 작업 끝' <<< "$out")"
+
+# 읽는 이 없는 태그의 판단: offset 파일이 있어도 1시간 넘게 안 바뀌었으면 읽는 이가 없는 것으로 본다
+timeout 2 "$EV" ghost --next >/dev/null
+echo "11-30 11:00:00 NOART[ghost] g1 impl-w 읽는 이가 있는 태그" >> "$LOG"
+out="$(timeout 5 "$EV" pm --next)"
+check "최근에 읽은 이(offset 1시간 안)의 태그는 남에게 안 보임" 0 "$(grep -c 'NOART\[ghost\]' <<< "$out")"
+touch -d '2 hours ago' "$COWORK_STATE_DIR/offset.ghost"
+echo "11-30 11:00:01 NOART[ghost] g2 impl-w 읽는 이가 사라진 태그" >> "$LOG"
+out="$(timeout 5 "$EV" pm --next)"
+check "1시간 넘게 안 읽은 이의 태그는 모두에게 보임" 1 "$(grep -c 'NOART\[ghost\] g2' <<< "$out")"
 finish
