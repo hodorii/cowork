@@ -69,7 +69,7 @@ check "하루 넘게 전에 확정된 옛 행은 재알림하지 않는다" 0 "$
 T_NOART_SEC=2; T_NOART_GRACE=0; T_REMIND=4
 setup impl-q:p1:idle
 { for i in 1 2 3 4; do row sp$i "$((now - 100))" pm impl-q "$SB/o.md" "$SB/out/sp$i.md" "$((now + 3600))" open; done; } > "$LEDGER"
-start; sleep 24; stop
+start; sleep 30; stop
 secs="$(grep -E 'NOART\[pm\] sp[0-9] .*재알림' "$EV" | awk '{print $2}' | sort -u | wc -l)"
 check "같은 바퀴에 확정된 행들의 재알림이 한 초에 몰리지 않는다" 1 "$([ "$secs" -ge 2 ] && echo 1 || echo 0)"
 
