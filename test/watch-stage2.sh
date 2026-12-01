@@ -59,12 +59,12 @@ kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null
 for case_ in young old; do
   new_sandbox; mkdir -p "$SB/lead" "$SB/out"
   EV="$COWORK_STATE_DIR/events.log"; LEDGER="$COWORK_STATE_DIR/ledger.tsv"
-  export COWORK_STALL_SEC=3 COWORK_NOART_SEC=1
+  export COWORK_STALL_SEC=2 COWORK_NOART_SEC=4
   now="$(date +%s)"; sub_ts="$now"; [ "$case_" = old ] && sub_ts=$((now - 4000))
   row dl1 "$((now - 10))" pm lead-x "$SB/o.md" "$SB/out/dl1.md" "$((now+3600))" open > "$LEDGER"
   row dl2 "$sub_ts" lead-x impl-w "$SB/o.md" "$SB/out/dl2.md" "$((now+3600))" open >> "$LEDGER"
   "$BIN/agent-bus-watch" --lead lead="$SB/lead" --interval 1 & wp=$!
-  sleep 7
+  sleep 9
   kill "$wp" 2>/dev/null; wait "$wp" 2>/dev/null
   if [ "$case_" = young ]; then
     check "위임 유예: 하위 지시가 열려 있으면 STALL 유예" 0 "$(grep -c 'STALL\[pm\] dl1 ' "$EV")"
