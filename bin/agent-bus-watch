@@ -25,6 +25,7 @@ NOART_GRACE_SEC="${COWORK_NOART_GRACE_SEC:-900}"
 STALL_GRACE_SEC="${COWORK_STALL_GRACE_SEC:-600}"
 SCREEN_READ_SEC="${COWORK_SCREEN_READ_SEC:-60}"
 REMIND_SEC="${COWORK_REMIND_SEC:-3600}"
+SG_SAVE_SEC="${COWORK_SG_SAVE_SEC:-60}"
 REMIND_MAX_AGE_SEC="${COWORK_REMIND_MAX_AGE_SEC:-86400}"
 ALARM_FILE="$STATE_DIR/alarm.tsv"
 STALL_TARGET_SEC="${COWORK_STALL_SEC:-1200}"
@@ -79,7 +80,7 @@ lines_of() { [ -f "$1" ] && wc -l < "$1" || echo 0; }
 # 확인 중·재알림 기록은 재시작에도 절대 시각이 유지되도록 파일에 둔다. 키 "<id>|<종류>" → epoch.
 # PN=NOART 확인 중 시작, PS=STALL 확인 중 시작, AS=STALL 확정 시각, AL=원장 상태 경보(noart·late)의 마지막 알림,
 # SG=마지막 신호 시각(60초 넘게 차이날 때만 저장 대상), AF=첫 확정 경보 시각(재알림 24시간 상한의 기준. 없으면 할당 시각)
-declare -A ALARM ALARM_ID; ALARM_DIRTY=0   # ALARM_ID: 기록이 있는 id(끝난 행 정리가 행마다 여러 키를 찾지 않게)
+declare -A ALARM ALARM_ID SG_MARKED; ALARM_DIRTY=0   # ALARM_ID: 기록이 있는 id(끝난 행 정리가 행마다 여러 키를 찾지 않게)
 # 읽을 때 형식이 틀린 줄은 버리고(키는 <id>|<종류> 이고 id 는 [A-Za-z0-9._-]+, 값은 앞자리 0 없는 양의 정수: 공백·CRLF·089·0 도 버림),
 # 미래 값은 지금으로 낮춘다
 if [ -f "$ALARM_FILE" ]; then
@@ -88,6 +89,7 @@ if [ -f "$ALARM_FILE" ]; then
     { [[ "$alarm_key" =~ ^[A-Za-z0-9._-]+\|(AL|PN|PS|AS|SG|AF)$ ]] && [[ "$alarm_val" =~ ^[1-9][0-9]{0,11}$ ]]; } || { ALARM_DIRTY=1; continue; }
     if [ "$alarm_val" -gt "$alarm_now" ]; then alarm_val="$alarm_now"; ALARM_DIRTY=1; fi
     ALARM[$alarm_key]="$alarm_val"; ALARM_ID[${alarm_key%%|*}]=1
+    [ "${alarm_key#*|}" != SG ] || SG_MARKED[${alarm_key%%|*}]="$alarm_val"
   done < "$ALARM_FILE"
 fi
 alarm_set() { [ "${ALARM[$1]:-}" = "$2" ] || { ALARM[$1]="$2"; ALARM_ID[${1%%|*}]=1; ALARM_DIRTY=1; }; }
@@ -109,9 +111,11 @@ alarm_save() {
   if { for k in "${!ALARM[@]}"; do printf '%s\t%s\n' "$k" "${ALARM[$k]}"; done > "$tmp" && mv -f "$tmp" "$ALARM_FILE"; }; then ALARM_DIRTY=0
   else rm -f "$tmp"; fi
 }
-# 마지막 신호 시각은 저장된 값과 60초 넘게 차이날 때만 저장 대상으로 표시한다(메모리 값은 항상 최신). 재시작 뒤 신호 시각은 최대 60초 뒤처진다
+# 마지막 신호 시각: 메모리 값(ALARM)은 항상 최신이고, 마지막으로 '저장 대상으로 표시한' 시각(SG_MARKED)과 SG_SAVE_SEC(기본 60초)를 넘게
+# 차이날 때만 다시 표시한다. 그래서 저장된 값은 마지막 신호보다 SG_SAVE_SEC 에 한 바퀴를 더한 만큼까지만 뒤처진다
 alarm_touch_sg() { # id
-  if [ $((now - ${ALARM[$1|SG]:-0})) -gt 60 ]; then alarm_set "$1|SG" "$now"; else ALARM[$1|SG]="$now"; fi
+  ALARM[$1|SG]="$now"; ALARM_ID[$1]=1
+  if [ $((now - ${SG_MARKED[$1]:-0})) -gt "$SG_SAVE_SEC" ]; then SG_MARKED[$1]="$now"; ALARM_DIRTY=1; fi
 }
 # 같은 바퀴에 확정된 행들의 첫 재알림이 한꺼번에 몰리지 않도록 마지막 알림 시각에 행마다 0~55초(5초 단위) 뒤로 민 값을 둔다
 JITTER_N=0
@@ -310,7 +314,7 @@ while true; do
       [ "$state" = open ] || continue
       # 마지막 신호 시각은 alarm.tsv 에 남긴다. 기록이 없는 행(첫 배포·옛 행)은 지금을 신호로 쳐 한 번의 유예를 준다
       if [ -z "${SIG_AT[$id]:-}" ]; then
-        if [ -n "${ALARM[$id|SG]:-}" ]; then SIG_AT[$id]="${ALARM[$id|SG]}"; else SIG_AT[$id]="$now"; alarm_set "$id|SG" "$now"; fi
+        if [ -n "${ALARM[$id|SG]:-}" ]; then SIG_AT[$id]="${ALARM[$id|SG]}"; else SIG_AT[$id]="$now"; alarm_touch_sg "$id"; fi
       fi
       target_re="(^|[^a-z0-9_-])${target}([^a-z0-9_-]|\$)"
       signaled=0
