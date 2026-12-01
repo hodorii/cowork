@@ -99,6 +99,20 @@ commit() {
   fi
 }
 
+# 태그의 읽는 이가 없으면 0: 읽은 자리 파일이 없거나 1시간 넘게 안 바뀌었다(읽는 이는 걸 때마다 파일을 갱신한다)
+# 결과는 emit_pending 한 번 동안 태그별로 한 번만 계산한다(TAG_UNREAD 캐시)
+declare -A TAG_UNREAD=()
+is_tag_unread() {
+  [ -z "${TAG_UNREAD[$1]+x}" ] || return "${TAG_UNREAD[$1]}"
+  local m; m="$(stat -c %Y "$STATE_DIR/offset.$1" 2>/dev/null)"
+  if [ -z "$m" ]; then TAG_UNREAD[$1]=0
+  else
+    [ -n "${UNREAD_NOW:-}" ] || UNREAD_NOW="$(date +%s)"
+    if [ $((UNREAD_NOW - m)) -ge 3600 ]; then TAG_UNREAD[$1]=0; else TAG_UNREAD[$1]=1; fi
+  fi
+  return "${TAG_UNREAD[$1]}"
+}
+
 # 기본 필터: KIND[태그] 꼴 사건은 태그가 읽는 이일 때만. 태그 없는 줄(보고함 줄 포함)과 상태 사건은 항상
 passes_filter() {
   local line="$1"
@@ -106,12 +120,12 @@ passes_filter() {
   [[ "$line" =~ ^[0-9-]+\ [0-9:]+\ ([A-Z]+)\[([^]]*)\] ]] || return 0
   case "${BASH_REMATCH[1]}" in GONE|BLOCKED|ERROR|WATCHDOWN|START) return 0 ;; esac
   # 읽는 이가 없는 태그(그 이름의 읽은 자리 파일이 없음)는 아무도 못 받으니 모두에게 보인다
-  [ "${BASH_REMATCH[2]}" = "$reader" ] || [ ! -e "$STATE_DIR/offset.${BASH_REMATCH[2]}" ]
+  [ "${BASH_REMATCH[2]}" = "$reader" ] || is_tag_unread "${BASH_REMATCH[2]}"
 }
 
 # 필터를 먼저 건 뒤 중복을 제거한다. 필터에 걸러진 줄은 키를 남기지 않아 같은 보고의 다른 형태가 살아남는다.
 emit_pending() {
-  SHOWN_KEYS=(); local i shown_any=1 key
+  SHOWN_KEYS=(); local i shown_any=1 key; TAG_UNREAD=(); UNREAD_NOW=""
   declare -A batch=()
   for i in "${!PENDING[@]}"; do
     passes_filter "${PENDING[$i]}" || continue

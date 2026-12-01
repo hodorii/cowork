@@ -6,6 +6,8 @@ new_sandbox() {
   SB="$(mktemp -d)"
   export COWORK_STATE_DIR="$SB/state" COWORK_POLL_SEC=1 COWORK_WATCH_PATTERN='.'
   export COWORK_REPORT_DIRS="$SB/r1:$SB/r2"
+  # 확인 중 유예·화면 읽기 제한은 시험에서 기본 끈다(유예를 보는 시험이 따로 켠다)
+  export COWORK_NOART_GRACE_SEC=0 COWORK_STALL_GRACE_SEC=0 COWORK_SCREEN_READ_SEC=0 COWORK_REMIND_SEC=99999
   mkdir -p "$SB/state" "$SB/r1" "$SB/r2"; : > "$SB/state/events.log"
 }
 check() { # 설명 기대 실제
