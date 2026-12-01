@@ -181,4 +181,19 @@ stop
 check "신호가 잦아도 alarm.tsv 를 매번 다시 쓰지 않는다" 1 "$([ "$changes" -le 1 ] && echo 1 || echo 0)"
 saved_sg="$(alarms | awk -F'\t' '$1=="sg1|SG"{print $2}')"
 check "저장된 마지막 신호 시각은 실제보다 60초 넘게 뒤처지지 않는다" 1 "$([ -n "$saved_sg" ] && [ $((last_sig - saved_sg)) -le 60 ] && echo 1 || echo 0)"
+
+# 신호 간격이 저장 상한보다 짧게 길게 이어져도 저장된 SG 는 마지막 신호보다 상한을 넘게 뒤처지지 않고,
+# 그 상태에서 감시를 재시작해도 유예 안에 STALL 이 나지 않는다(상한 3초로 줄여 시험)
+T_SG_SAVE=3; T_STALL_SEC=6; T_STALL_GRACE=6; T_NOART_SEC=1000
+setup impl-q:p1:idle
+row sg2 "$now" pm impl-q "$SB/o.md" "$SB/out/sg2.md" "$((now + 3600))" open > "$LEDGER"
+start
+last_sig=0
+for i in $(seq 1 14); do echo "- 10:1$((i % 10)) impl-q: 진행 $i" >> "$SB/lead/20261130-진행-한줄보고.md"; last_sig="$(date +%s)"; sleep 1; done
+saved_sg="$(alarms | awk -F'\t' '$1=="sg2|SG"{print $2}')"
+check "짧은 간격 신호가 상한의 몇 배 이어져도 저장된 SG 는 상한(3초)+2초를 넘게 뒤처지지 않는다" 1 "$([ -n "$saved_sg" ] && [ $((last_sig - saved_sg)) -le 5 ] && echo 1 || echo 0)"
+stop; start; sleep 3
+check "재시작 직후 유예 안에는 STALL 이 0건(저장된 SG 가 오래되지 않음)" 0 "$(count 'STALL\[pm\] sg2 ')"
+stop
+T_SG_SAVE=60
 finish

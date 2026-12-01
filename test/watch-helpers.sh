@@ -26,5 +26,5 @@ count() { grep -cE "$1" "$EV"; }
 setup() { new_sandbox; export COWORK_NOART_SEC="$T_NOART_SEC" COWORK_NOART_GRACE_SEC="$T_NOART_GRACE" COWORK_STALL_SEC="$T_STALL_SEC" COWORK_STALL_GRACE_SEC="$T_STALL_GRACE" COWORK_SCREEN_READ_SEC="$T_READ" COWORK_REMIND_SEC="$T_REMIND"; mkdir -p "$SB/lead"; EV="$COWORK_STATE_DIR/events.log"; LEDGER="$COWORK_STATE_DIR/ledger.tsv"; now="$(date +%s)"
   printf '%s\n' "$@" > "$COWORK_STATE_DIR/agents.conf"; fake_herdr; }
 state_of() { awk -F'\t' -v i="$1" '$1==i{print $8}' "$LEDGER"; }
-start() { export COWORK_NOART_SEC="$T_NOART_SEC" COWORK_NOART_GRACE_SEC="$T_NOART_GRACE" COWORK_STALL_SEC="$T_STALL_SEC" COWORK_STALL_GRACE_SEC="$T_STALL_GRACE" COWORK_SCREEN_READ_SEC="$T_READ" COWORK_REMIND_SEC="$T_REMIND"; "$BIN/agent-bus-watch" --lead lead="$SB/lead" --interval 1 & WP=$!; }
+start() { export COWORK_SG_SAVE_SEC="${T_SG_SAVE:-60}" COWORK_NOART_SEC="$T_NOART_SEC" COWORK_NOART_GRACE_SEC="$T_NOART_GRACE" COWORK_STALL_SEC="$T_STALL_SEC" COWORK_STALL_GRACE_SEC="$T_STALL_GRACE" COWORK_SCREEN_READ_SEC="$T_READ" COWORK_REMIND_SEC="$T_REMIND"; "$BIN/agent-bus-watch" --lead lead="$SB/lead" --interval 1 & WP=$!; }
 stop() { kill "$WP" 2>/dev/null; wait "$WP" 2>/dev/null; }
