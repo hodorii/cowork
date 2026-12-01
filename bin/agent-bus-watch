@@ -78,7 +78,7 @@ lines_of() { [ -f "$1" ] && wc -l < "$1" || echo 0; }
 
 # 확인 중·재알림 기록은 재시작에도 절대 시각이 유지되도록 파일에 둔다. 키 "<id>|<종류>" → epoch.
 # PN=NOART 확인 중 시작, PS=STALL 확인 중 시작, AS=STALL 확정 시각, AL=원장 상태 경보(noart·late)의 마지막 알림
-declare -A ALARM; ALARM_DIRTY=0
+declare -A ALARM ALARM_ID; ALARM_DIRTY=0   # ALARM_ID: 기록이 있는 id(끝난 행 정리가 행마다 여러 키를 찾지 않게)
 # 읽을 때 형식이 틀린 줄(키에 | 가 없거나 id·종류가 비었거나, 값이 숫자가 아님: 공백·CRLF 포함)은 버리고, 미래 값은 지금으로 낮춘다
 if [ -f "$ALARM_FILE" ]; then
   alarm_now="$(date +%s)"
@@ -86,10 +86,10 @@ if [ -f "$ALARM_FILE" ]; then
     case "${alarm_key#*|}" in AL|PN|PS|AS|SG|AF) ;; *) ALARM_DIRTY=1; continue ;; esac
     { [ -n "${alarm_key%%|*}" ] && [[ "$alarm_val" =~ ^[0-9]+$ ]]; } || { ALARM_DIRTY=1; continue; }
     if [ "${#alarm_val}" -gt 12 ] || [ "$alarm_val" -gt "$alarm_now" ]; then alarm_val="$alarm_now"; ALARM_DIRTY=1; fi
-    ALARM[$alarm_key]="$alarm_val"
+    ALARM[$alarm_key]="$alarm_val"; ALARM_ID[${alarm_key%%|*}]=1
   done < "$ALARM_FILE"
 fi
-alarm_set() { [ "${ALARM[$1]:-}" = "$2" ] || { ALARM[$1]="$2"; ALARM_DIRTY=1; }; }
+alarm_set() { [ "${ALARM[$1]:-}" = "$2" ] || { ALARM[$1]="$2"; ALARM_ID[${1%%|*}]=1; ALARM_DIRTY=1; }; }
 alarm_del() { [ -z "${ALARM[$1]+x}" ] || { unset "ALARM[$1]"; ALARM_DIRTY=1; }; }
 # 저장: 원장에 없는 행의 기록은 버린다. 쓰기가 실패하면 임시 파일을 지우고 DIRTY 를 유지해 다음 바퀴에 다시 시도한다
 alarm_save() {
@@ -416,7 +416,7 @@ while true; do
           fi ;;
         open|unaccepted) ;;
         *) # 끝난 행의 기록은 지운다(행이 수천 개라 있을 때만 함수를 부른다)
-           [ -z "${ALARM[$id|AL]+x}${ALARM[$id|PN]+x}${ALARM[$id|PS]+x}${ALARM[$id|AS]+x}${ALARM[$id|SG]+x}${ALARM[$id|AF]+x}" ] || { alarm_del "$id|AL"; alarm_del "$id|PN"; alarm_del "$id|PS"; alarm_del "$id|AS"; alarm_del "$id|SG"; alarm_del "$id|AF"; } ;;
+           [ -z "${ALARM_ID[$id]+x}" ] || { alarm_del "$id|AL"; alarm_del "$id|PN"; alarm_del "$id|PS"; alarm_del "$id|AS"; alarm_del "$id|SG"; alarm_del "$id|AF"; unset "ALARM_ID[$id]"; } ;;
       esac
       [ "$state" = "$old_state" ] || printf '%s\t%s\t%s\t%s\n' "$id" "$ts" "$old_state" "$state" >> "$PEND_CH"
     done < "$LEDGER"
