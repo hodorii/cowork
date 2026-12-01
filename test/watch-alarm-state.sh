@@ -101,7 +101,7 @@ check "원장에 없는 행의 기록은 정리됨" 0 "$(alarms | grep -c '^gone
 check "열린 행의 기록은 남음" 1 "$([ "$(alarms | grep -c '^e2|')" -ge 1 ] && echo 1 || echo 0)"
 
 # alarm.tsv 쓰기가 실패해도(mv 실패) 임시 파일이 남지 않고 다시 시도해 저장한다
-T_STALL_SEC=1000
+T_STALL_SEC=1000; T_NOART_SEC=1000
 setup impl-q:p1:idle
 cat > "$SB/fakebin/mv" <<'F'
 #!/usr/bin/env bash
