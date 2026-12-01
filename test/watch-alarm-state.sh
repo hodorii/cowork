@@ -92,7 +92,7 @@ row af2 "$((now - 172800))" pm impl-r "$SB/o.md" "$SB/out/af2.md" "$((now + 3600
 row af3 "$((now - 1000))" pm impl-q "$SB/o.md" "$SB/out/af3.md" "$((now - 500))" late >> "$LEDGER"
 row af4 "$((now - 172800))" pm impl-r "$SB/o.md" "$SB/out/af4.md" "$((now - 172000))" noart >> "$LEDGER"
 row af5 "$((now - 1000))" pm impl-q "$SB/o.md" "$SB/out/af5.md" "$((now - 500))" noart >> "$LEDGER"
-start; sleep 16; stop
+start; sleep 32; stop
 check "AF 가 25시간 전인 STALL 행은 재알림 0" 0 "$(count 'STALL\[pm\] af1 .*재알림')"
 check "AF 가 깨진 이틀 전 STALL 행은 재알림 0" 0 "$(count 'STALL\[pm\] af2 .*재알림')"
 check "AF 가 25시간 전인 late 행은 재알림 0" 0 "$(count 'OVERDUE\[pm\] af3 .*재알림')"
