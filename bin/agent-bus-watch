@@ -7,7 +7,7 @@
 #       STALL[owner] longrun: agent-report longrun 으로 등록한 진행 파일이 기대 간격 넘게 안 변함(owner = 그 작업자가 대상인 진행 중 지시의 owner, 없으면 태그 없음)
 #       DONE(대장 산출물 도착) NOART(멈췄는데 산출물 없음) OVERDUE(기한 초과) UNACCEPTED(접수 안 됨)
 #       NOART·STALL 은 먼저 조용한 '확인 중'(state/alarm.tsv 에 절대 시각으로 기록)이고 유예가 끝나야 확정 경보다. 신호가 오면 감시중으로 돌아간다.
-#       확정 경보는 할당당 한 번이고 이후 REMIND 간격마다 재알림한다. OVERDUE·GONE·BLOCKED 는 유예 없이 즉시다
+#       확정 경보는 종류(NOART·OVERDUE·STALL)마다 한 번이고 이후 REMIND 간격마다 재알림한다. OVERDUE·GONE·BLOCKED 는 유예 없이 즉시다
 set -uo pipefail
 # shellcheck source=../lib/report-line.sh
 . "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/../lib/report-line.sh"
@@ -77,29 +77,41 @@ newest_report() { ls -t "$1"/*-진행-한줄보고.md 2>/dev/null | head -1; }
 lines_of() { [ -f "$1" ] && wc -l < "$1" || echo 0; }
 
 # 확인 중·재알림 기록은 재시작에도 절대 시각이 유지되도록 파일에 둔다. 키 "<id>|<종류>" → epoch.
-# PN=NOART 확인 중 시작, PS=STALL 확인 중 시작, AS=STALL 확정 시각, AL=원장 상태 경보(noart·late)의 마지막 알림
+# PN=NOART 확인 중 시작, PS=STALL 확인 중 시작, AS=STALL 확정 시각, AL=원장 상태 경보(noart·late)의 마지막 알림,
+# SG=마지막 신호 시각(60초 넘게 차이날 때만 저장 대상), AF=첫 확정 경보 시각(재알림 24시간 상한의 기준. 없으면 할당 시각)
 declare -A ALARM ALARM_ID; ALARM_DIRTY=0   # ALARM_ID: 기록이 있는 id(끝난 행 정리가 행마다 여러 키를 찾지 않게)
-# 읽을 때 형식이 틀린 줄(키에 | 가 없거나 id·종류가 비었거나, 값이 숫자가 아님: 공백·CRLF 포함)은 버리고, 미래 값은 지금으로 낮춘다
+# 읽을 때 형식이 틀린 줄은 버리고(키는 <id>|<종류> 이고 id 는 [A-Za-z0-9._-]+, 값은 앞자리 0 없는 양의 정수: 공백·CRLF·089·0 도 버림),
+# 미래 값은 지금으로 낮춘다
 if [ -f "$ALARM_FILE" ]; then
   alarm_now="$(date +%s)"
   while IFS=$'\t' read -r alarm_key alarm_val || [ -n "$alarm_key" ]; do
-    case "${alarm_key#*|}" in AL|PN|PS|AS|SG|AF) ;; *) ALARM_DIRTY=1; continue ;; esac
-    { [ -n "${alarm_key%%|*}" ] && [[ "$alarm_val" =~ ^[0-9]+$ ]]; } || { ALARM_DIRTY=1; continue; }
-    if [ "${#alarm_val}" -gt 12 ] || [ "$alarm_val" -gt "$alarm_now" ]; then alarm_val="$alarm_now"; ALARM_DIRTY=1; fi
+    { [[ "$alarm_key" =~ ^[A-Za-z0-9._-]+\|(AL|PN|PS|AS|SG|AF)$ ]] && [[ "$alarm_val" =~ ^[1-9][0-9]{0,11}$ ]]; } || { ALARM_DIRTY=1; continue; }
+    if [ "$alarm_val" -gt "$alarm_now" ]; then alarm_val="$alarm_now"; ALARM_DIRTY=1; fi
     ALARM[$alarm_key]="$alarm_val"; ALARM_ID[${alarm_key%%|*}]=1
   done < "$ALARM_FILE"
 fi
 alarm_set() { [ "${ALARM[$1]:-}" = "$2" ] || { ALARM[$1]="$2"; ALARM_ID[${1%%|*}]=1; ALARM_DIRTY=1; }; }
 alarm_del() { [ -z "${ALARM[$1]+x}" ] || { unset "ALARM[$1]"; ALARM_DIRTY=1; }; }
-# 저장: 원장에 없는 행의 기록은 버린다. 쓰기가 실패하면 임시 파일을 지우고 DIRTY 를 유지해 다음 바퀴에 다시 시도한다
+# 원장에서 사라진 행의 기록 정리: 시작 때와 한 시간마다만, awk 한 번으로 한다. 원장이 비어 있으면(잘렸을 수 있다) 건너뛴다
+alarm_gc() {
+  [ -s "$LEDGER" ] || return 0
+  local keys dead k; keys="$(mktemp "$STATE_DIR/.alarmkeys.XXXXXX")" || return 0
+  printf '%s\n' "${!ALARM[@]}" > "$keys"
+  dead="$(awk -F'\t' 'NR==FNR{ids[$1]=1; next} {split($0, a, "|"); if (!(a[1] in ids)) print}' "$LEDGER" "$keys")"
+  rm -f "$keys"
+  while IFS= read -r k; do [ -n "$k" ] || continue; unset "ALARM[$k]"; ALARM_DIRTY=1; done <<< "$dead"
+}
+# 저장: 쓰기가 실패하면 임시 파일을 지우고 DIRTY 를 유지해 다음 바퀴에 다시 시도한다
 alarm_save() {
   [ "$ALARM_DIRTY" = 1 ] || return 0
-  local tmp k line_id; local -A ledger_ids=()
-  while IFS=$'\t' read -r line_id _; do ledger_ids[$line_id]=1; done < "$LEDGER"
-  for k in "${!ALARM[@]}"; do [ -n "${ledger_ids[${k%%|*}]+x}" ] || unset "ALARM[$k]"; done
+  local tmp k
   tmp="$(mktemp "$STATE_DIR/.alarm.XXXXXX")" || return 0
   if { for k in "${!ALARM[@]}"; do printf '%s\t%s\n' "$k" "${ALARM[$k]}"; done > "$tmp" && mv -f "$tmp" "$ALARM_FILE"; }; then ALARM_DIRTY=0
   else rm -f "$tmp"; fi
+}
+# 마지막 신호 시각은 저장된 값과 60초 넘게 차이날 때만 저장 대상으로 표시한다(메모리 값은 항상 최신). 재시작 뒤 신호 시각은 최대 60초 뒤처진다
+alarm_touch_sg() { # id
+  if [ $((now - ${ALARM[$1|SG]:-0})) -gt 60 ]; then alarm_set "$1|SG" "$now"; else ALARM[$1|SG]="$now"; fi
 }
 # 같은 바퀴에 확정된 행들의 첫 재알림이 한꺼번에 몰리지 않도록 마지막 알림 시각에 행마다 0~55초(5초 단위) 뒤로 민 값을 둔다
 JITTER_N=0
@@ -212,7 +224,7 @@ check_longrun() {
 stall_step() {
   local age=$((now - SIG_AT[$id])) st="${CUR[$target]:-gone}" since
   if [ -n "${ALARM[$id|AS]:-}" ]; then
-    if [ $((now - ALARM[$id|AS])) -ge "$REMIND_SEC" ] && [ $((now - ${ALARM[$id|AF]:-$now})) -lt "$REMIND_MAX_AGE_SEC" ]; then
+    if [ $((now - ALARM[$id|AS])) -ge "$REMIND_SEC" ] && [ $((now - ${ALARM[$id|AF]:-$ts})) -lt "$REMIND_MAX_AGE_SEC" ]; then
       emit "STALL[$owner] $id $target 재알림: 할당 뒤 $((age / 60))분째 한줄보고·사건이 없음($st): $order"; alarm_set "$id|AS" "$now"
     fi
     return 0
@@ -291,7 +303,7 @@ while true; do
 
   # 할당받은 대상이 --stall-min 동안 한줄보고도 사건도 없으면 STALL (결정 대기 같은 조용한 멈춤)
   evn="$(lines_of "$EVENTS")"
-  new_events=""; [ "$evn" -gt "$EV_SEEN" ] && new_events="$(sed -n "$((EV_SEEN + 1)),${evn}p" "$EVENTS" | grep -vE ' (STALL|NOART|OVERDUE|UNACCEPTED|GONE|DONE|ERROR|START)[ \[]' || true)"
+  new_events=""; [ "$evn" -gt "$EV_SEEN" ] && new_events="$(sed -n "$((EV_SEEN + 1)),${evn}p" "$EVENTS" | grep -vE '^[0-9-]+ [0-9:]+ (STALL|NOART|OVERDUE|UNACCEPTED|GONE|DONE|ERROR|START|CANCEL|SUPERSEDE)[ \[]' || true)"
   EV_SEEN="$evn"
   if [ -s "$LEDGER" ]; then
     while IFS=$'\t' read -r id ts owner target order artifact due state; do
@@ -318,7 +330,7 @@ while true; do
         done
       done
       # 같은 파일을 대장 줄마다 다시 읽지 않도록 줄 수 갱신은 아래에서 한꺼번에 한다
-      if [ "$signaled" = 1 ]; then SIG_AT[$id]="$now"; SIG_REAL_AT[$id]="$now"; alarm_set "$id|SG" "$now"; alarm_del "$id|PS"; alarm_del "$id|AS"; fi
+      if [ "$signaled" = 1 ]; then SIG_AT[$id]="$now"; SIG_REAL_AT[$id]="$now"; alarm_touch_sg "$id"; alarm_del "$id|PS"; alarm_del "$id|AS"; fi
       if [ $((now - SIG_AT[$id])) -ge "$STALL_TARGET_SEC" ]; then
         # 대상이 하위 팬에 맡기고 기다리는 중이면(60분 상한) 유예한다. NOART 와 같은 함수를 쓴다
         if report_has_open_delegation "$LEDGER" "$target" "$now"; then alarm_del "$id|PS"; else stall_step; fi
@@ -408,8 +420,8 @@ while true; do
             if [ -z "$al" ]; then
               # 처음 보는 행(옛 행·재시작): 지금부터 센다. 첫 경보 시각은 모르므로 기한(late)이나 할당 시각으로 본다
               alarm_stamp "$id|AL"
-              if [ "$state" = late ]; then alarm_set "$id|AF" "$due"; else alarm_set "$id|AF" "$ts"; fi
-            elif [ $((now - al)) -ge "$REMIND_SEC" ] && [ $((now - ${ALARM[$id|AF]:-$now})) -lt "$REMIND_MAX_AGE_SEC" ]; then
+              [ -n "${ALARM[$id|AF]:-}" ] || { if [ "$state" = late ]; then alarm_set "$id|AF" "$due"; else alarm_set "$id|AF" "$ts"; fi; }
+            elif [ $((now - al)) -ge "$REMIND_SEC" ] && [ $((now - ${ALARM[$id|AF]:-$ts})) -lt "$REMIND_MAX_AGE_SEC" ]; then
               kind=OVERDUE; [ "$state" = noart ] && kind=NOART
               queue_event - "$kind[$owner] $id $target 재알림: 경보 뒤 $(((now - al) / 60))분째 닫히지 않음: $artifact"; alarm_set "$id|AL" "$now"
             fi
@@ -422,6 +434,7 @@ while true; do
     done < "$LEDGER"
     if [ -s "$PEND_CH" ]; then apply_pending_changes && flush_events; else flush_events; fi
   fi
+  if [ "$now" -ge "${NEXT_ALARM_GC:-0}" ]; then alarm_gc; NEXT_ALARM_GC=$((now + 3600)); fi
   alarm_save
   sleep "$INTERVAL"
 done
