@@ -79,30 +79,49 @@ lines_of() { [ -f "$1" ] && wc -l < "$1" || echo 0; }
 # 확인 중·재알림 기록은 재시작에도 절대 시각이 유지되도록 파일에 둔다. 키 "<id>|<종류>" → epoch.
 # PN=NOART 확인 중 시작, PS=STALL 확인 중 시작, AS=STALL 확정 시각, AL=원장 상태 경보(noart·late)의 마지막 알림
 declare -A ALARM; ALARM_DIRTY=0
-if [ -f "$ALARM_FILE" ]; then while IFS=$'\t' read -r alarm_key alarm_val; do [ -n "$alarm_key" ] && ALARM[$alarm_key]="$alarm_val"; done < "$ALARM_FILE"; fi
+# 읽을 때 형식이 틀린 줄(키에 | 가 없거나 id·종류가 비었거나, 값이 숫자가 아님: 공백·CRLF 포함)은 버리고, 미래 값은 지금으로 낮춘다
+if [ -f "$ALARM_FILE" ]; then
+  alarm_now="$(date +%s)"
+  while IFS=$'\t' read -r alarm_key alarm_val || [ -n "$alarm_key" ]; do
+    case "${alarm_key#*|}" in AL|PN|PS|AS|SG|AF) ;; *) ALARM_DIRTY=1; continue ;; esac
+    { [ -n "${alarm_key%%|*}" ] && [[ "$alarm_val" =~ ^[0-9]+$ ]]; } || { ALARM_DIRTY=1; continue; }
+    if [ "${#alarm_val}" -gt 12 ] || [ "$alarm_val" -gt "$alarm_now" ]; then alarm_val="$alarm_now"; ALARM_DIRTY=1; fi
+    ALARM[$alarm_key]="$alarm_val"
+  done < "$ALARM_FILE"
+fi
 alarm_set() { [ "${ALARM[$1]:-}" = "$2" ] || { ALARM[$1]="$2"; ALARM_DIRTY=1; }; }
 alarm_del() { [ -z "${ALARM[$1]+x}" ] || { unset "ALARM[$1]"; ALARM_DIRTY=1; }; }
+# 저장: 원장에 없는 행의 기록은 버린다. 쓰기가 실패하면 임시 파일을 지우고 DIRTY 를 유지해 다음 바퀴에 다시 시도한다
 alarm_save() {
   [ "$ALARM_DIRTY" = 1 ] || return 0
-  local tmp k; tmp="$(mktemp "$STATE_DIR/.alarm.XXXXXX")"
-  for k in "${!ALARM[@]}"; do printf '%s\t%s\n' "$k" "${ALARM[$k]}"; done > "$tmp" && mv -f "$tmp" "$ALARM_FILE"
-  ALARM_DIRTY=0
+  local tmp k line_id; local -A ledger_ids=()
+  while IFS=$'\t' read -r line_id _; do ledger_ids[$line_id]=1; done < "$LEDGER"
+  for k in "${!ALARM[@]}"; do [ -n "${ledger_ids[${k%%|*}]+x}" ] || unset "ALARM[$k]"; done
+  tmp="$(mktemp "$STATE_DIR/.alarm.XXXXXX")" || return 0
+  if { for k in "${!ALARM[@]}"; do printf '%s\t%s\n' "$k" "${ALARM[$k]}"; done > "$tmp" && mv -f "$tmp" "$ALARM_FILE"; }; then ALARM_DIRTY=0
+  else rm -f "$tmp"; fi
 }
+# 같은 바퀴에 확정된 행들의 첫 재알림이 한꺼번에 몰리지 않도록 마지막 알림 시각에 행마다 0~55초(5초 단위) 뒤로 민 값을 둔다
+JITTER_N=0
+alarm_first_alert() { [ -n "${ALARM[$1|AF]:-}" ] || alarm_set "$1|AF" "$now"; } # 첫 확정 경보 시각(재알림 상한의 기준)
+alarm_stamp() { alarm_set "$1" $((now + (JITTER_N++ % 12) * 5)); }
 
 # 대상 화면: SCREEN_READ_SEC 안에는 다시 읽지 않는다. 숫자(경과 시간 표시)를 지운 해시가 바뀌면 진행으로 본다
-declare -A SCREEN_AT SCREEN_HASH SCREEN_CHANGED_AT SCREEN_HAS_SHELL
+declare -A SCREEN_AT SCREEN_HASH SCREEN_CHANGED_AT SCREEN_FIRST_AT SCREEN_HAS_SHELL
 read_screen() { # 대상
   [ $((now - ${SCREEN_AT[$1]:-0})) -ge "$SCREEN_READ_SEC" ] || return 0
   local txt h; txt="$(herdr agent read "$1" --source visible 2>/dev/null)"; SCREEN_AT[$1]="$now"
   h="$(printf '%s' "$txt" | tr -d '0-9' | md5sum | cut -d' ' -f1)"
-  { [ -z "${SCREEN_HASH[$1]:-}" ] || [ "${SCREEN_HASH[$1]}" = "$h" ]; } || SCREEN_CHANGED_AT[$1]="$now"
+  if [ -z "${SCREEN_HASH[$1]:-}" ]; then SCREEN_FIRST_AT[$1]="$now"   # 비교 기준이 없으면 증거 없음이 아니라 기준만 저장한다
+  elif [ "${SCREEN_HASH[$1]}" != "$h" ]; then SCREEN_CHANGED_AT[$1]="$now"; fi
   SCREEN_HASH[$1]="$h"
   if printf '%s\n' "$txt" | tail -6 | grep -qE '[0-9]+ shells?( still running)?'; then SCREEN_HAS_SHELL[$1]=1; else SCREEN_HAS_SHELL[$1]=0; fi
 }
 # 화면이 STALL 한 구간 안에 바뀌었거나 배경 셸이 돌고 있으면 진행 증거가 있다
 screen_has_progress() { # 대상
   read_screen "$1"
-  [ "${SCREEN_HAS_SHELL[$1]:-0}" = 1 ] || [ $((now - ${SCREEN_CHANGED_AT[$1]:-0})) -lt "$STALL_TARGET_SEC" ]
+  [ "${SCREEN_HAS_SHELL[$1]:-0}" = 1 ] || [ $((now - ${SCREEN_CHANGED_AT[$1]:-0})) -lt "$STALL_TARGET_SEC" ] \
+    || [ $((now - ${SCREEN_FIRST_AT[$1]:--999999})) -lt "$SCREEN_READ_SEC" ] || [ "${SCREEN_FIRST_AT[$1]:-}" = "$now" ]
 }
 # agent-report longrun 으로 등록됐고 진행 파일이 every 안에 바뀐 대상이면 0(오래된 등록은 미루지 못한다)
 longrun_fresh() { # 대상
@@ -116,7 +135,7 @@ longrun_fresh() { # 대상
   return 1
 }
 
-declare -A SIG_AT SIG_SEEN
+declare -A SIG_AT SIG_REAL_AT SIG_SEEN
 EV_SEEN=0; FIRST_PASS=1
 declare -A TRANS_AT UNACC_ALERT_AT PREV_STATUS SEEN_FILE ACK_FILE ACK_LINES STALL_SINCE STALL_SENT IDLE_SINCE
 # 시작 때 이미 있던 보고함 줄은 읽은 것으로 친다. 나중에 생긴 파일은 0 줄부터 본다.
@@ -193,7 +212,7 @@ check_longrun() {
 stall_step() {
   local age=$((now - SIG_AT[$id])) st="${CUR[$target]:-gone}" since
   if [ -n "${ALARM[$id|AS]:-}" ]; then
-    if [ $((now - ALARM[$id|AS])) -ge "$REMIND_SEC" ] && [ $((now - ts)) -lt "$REMIND_MAX_AGE_SEC" ]; then
+    if [ $((now - ALARM[$id|AS])) -ge "$REMIND_SEC" ] && [ $((now - ${ALARM[$id|AF]:-$now})) -lt "$REMIND_MAX_AGE_SEC" ]; then
       emit "STALL[$owner] $id $target 재알림: 할당 뒤 $((age / 60))분째 한줄보고·사건이 없음($st): $order"; alarm_set "$id|AS" "$now"
     fi
     return 0
@@ -202,13 +221,13 @@ stall_step() {
   if [ "$st" = working ] && screen_has_progress "$target"; then
     if [ "$age" -lt $((STALL_TARGET_SEC * 3)) ]; then alarm_del "$id|PS"; return 0; fi
     emit "STALL[$owner] $id $target 장시간 working, 진행 증거 화면뿐: 할당 뒤 $((age / 60))분째 한줄보고·사건이 없음: $order"
-    alarm_set "$id|AS" "$now"; alarm_del "$id|PS"; return 0
+    alarm_stamp "$id|AS"; alarm_first_alert "$id"; alarm_del "$id|PS"; return 0
   fi
   since="${ALARM[$id|PS]:-}"
   if [ -z "$since" ]; then since=$((SIG_AT[$id] + STALL_TARGET_SEC)); alarm_set "$id|PS" "$since"; fi
   if [ "$now" -ge $((since + STALL_GRACE_SEC)) ]; then
     emit "STALL[$owner] $id $target 할당 뒤 $((age / 60))분째 한줄보고·사건이 없음($st): $order"
-    alarm_set "$id|AS" "$now"; alarm_del "$id|PS"
+    alarm_stamp "$id|AS"; alarm_first_alert "$id"; alarm_del "$id|PS"
   fi
 }
 
@@ -272,12 +291,15 @@ while true; do
 
   # 할당받은 대상이 --stall-min 동안 한줄보고도 사건도 없으면 STALL (결정 대기 같은 조용한 멈춤)
   evn="$(lines_of "$EVENTS")"
-  new_events=""; [ "$evn" -gt "$EV_SEEN" ] && new_events="$(sed -n "$((EV_SEEN + 1)),${evn}p" "$EVENTS" | grep -vE ' STALL[ \[]' || true)"
+  new_events=""; [ "$evn" -gt "$EV_SEEN" ] && new_events="$(sed -n "$((EV_SEEN + 1)),${evn}p" "$EVENTS" | grep -vE ' (STALL|NOART|OVERDUE|UNACCEPTED|GONE|DONE|ERROR|START)[ \[]' || true)"
   EV_SEEN="$evn"
   if [ -s "$LEDGER" ]; then
     while IFS=$'\t' read -r id ts owner target order artifact due state; do
       [ "$state" = open ] || continue
-      : "${SIG_AT[$id]:=$ts}"
+      # 마지막 신호 시각은 alarm.tsv 에 남긴다. 기록이 없는 행(첫 배포·옛 행)은 지금을 신호로 쳐 한 번의 유예를 준다
+      if [ -z "${SIG_AT[$id]:-}" ]; then
+        if [ -n "${ALARM[$id|SG]:-}" ]; then SIG_AT[$id]="${ALARM[$id|SG]}"; else SIG_AT[$id]="$now"; alarm_set "$id|SG" "$now"; fi
+      fi
       target_re="(^|[^a-z0-9_-])${target}([^a-z0-9_-]|\$)"
       signaled=0
       if [ -n "$new_events" ] && grep -qE -- "$target_re" <<< "$new_events"; then signaled=1; fi
@@ -296,7 +318,7 @@ while true; do
         done
       done
       # 같은 파일을 대장 줄마다 다시 읽지 않도록 줄 수 갱신은 아래에서 한꺼번에 한다
-      if [ "$signaled" = 1 ]; then SIG_AT[$id]="$now"; alarm_del "$id|PS"; alarm_del "$id|AS"; fi
+      if [ "$signaled" = 1 ]; then SIG_AT[$id]="$now"; SIG_REAL_AT[$id]="$now"; alarm_set "$id|SG" "$now"; alarm_del "$id|PS"; alarm_del "$id|AS"; fi
       if [ $((now - SIG_AT[$id])) -ge "$STALL_TARGET_SEC" ]; then
         # 대상이 하위 팬에 맡기고 기다리는 중이면(60분 상한) 유예한다. NOART 와 같은 함수를 쓴다
         if report_has_open_delegation "$LEDGER" "$target" "$now"; then alarm_del "$id|PS"; else stall_step; fi
@@ -348,7 +370,7 @@ while true; do
             else
               read_screen "$target"
               if [ "${SCREEN_HAS_SHELL[$target]:-0}" = 1 ]; then IDLE_SINCE[$target]="$now"; alarm_del "$id|PN"
-              elif [ -n "$pn" ] && [ "${SIG_AT[$id]:-0}" -gt "$pn" ]; then alarm_del "$id|PN"
+              elif [ -n "$pn" ] && [ "${SIG_REAL_AT[$id]:-0}" -gt "$pn" ]; then alarm_del "$id|PN"
               else
                 [ -n "$pn" ] || { pn="$now"; alarm_set "$id|PN" "$pn"; }
                 noart_action=wait; [ "$now" -ge $((pn + NOART_GRACE_SEC)) ] && noart_action=confirm
@@ -369,12 +391,12 @@ while true; do
             queue_event - "UNACCEPTED[$owner] $id $target 지시가 접수되지 않음"; UNACC_ALERT_AT[$id]="$now"
           fi
         elif [ "$noart_action" = confirm ]; then
-          alarm_del "$id|PN"; alarm_set "$id|AL" "$now"
+          alarm_del "$id|PN"; alarm_stamp "$id|AL"; alarm_first_alert "$id"
           # 기한도 지난 지시는 NOART 와 OVERDUE 를 연달아 내지 않고 하나(OVERDUE)로 낸다
           if [ "$now" -ge "$due" ]; then queue_event "$id|$ts|$old_state" "OVERDUE[$owner] $id $target 기한 초과·멈췄는데($st) 산출물 없음: $artifact"; state=late
           else queue_event "$id|$ts|$old_state" "NOART[$owner] $id $target 멈췄는데($st) 산출물 없음: $artifact"; state=noart; fi
         elif [ "$state" != late ] && [ "$now" -ge "$due" ]; then
-          alarm_del "$id|PN"; alarm_set "$id|AL" "$now"
+          alarm_del "$id|PN"; alarm_stamp "$id|AL"; alarm_first_alert "$id"
           queue_event "$id|$ts|$old_state" "OVERDUE[$owner] $id $target 기한 초과($st): $artifact"; state=late
         fi ;;
       esac
@@ -383,15 +405,18 @@ while true; do
           # 확정 경보 뒤에도 닫히지 않으면 REMIND 간격마다 재알림한다(처음 보는 행은 지금부터 센다. 오래된 행은 하지 않는다)
           if [ "$state" = "$old_state" ]; then
             al="${ALARM[$id|AL]:-}"
-            if [ -z "$al" ]; then alarm_set "$id|AL" "$now"
-            elif [ $((now - al)) -ge "$REMIND_SEC" ] && [ $((now - ts)) -lt "$REMIND_MAX_AGE_SEC" ]; then
+            if [ -z "$al" ]; then
+              # 처음 보는 행(옛 행·재시작): 지금부터 센다. 첫 경보 시각은 모르므로 기한(late)이나 할당 시각으로 본다
+              alarm_stamp "$id|AL"
+              if [ "$state" = late ]; then alarm_set "$id|AF" "$due"; else alarm_set "$id|AF" "$ts"; fi
+            elif [ $((now - al)) -ge "$REMIND_SEC" ] && [ $((now - ${ALARM[$id|AF]:-$now})) -lt "$REMIND_MAX_AGE_SEC" ]; then
               kind=OVERDUE; [ "$state" = noart ] && kind=NOART
               queue_event - "$kind[$owner] $id $target 재알림: 경보 뒤 $(((now - al) / 60))분째 닫히지 않음: $artifact"; alarm_set "$id|AL" "$now"
             fi
           fi ;;
         open|unaccepted) ;;
         *) # 끝난 행의 기록은 지운다(행이 수천 개라 있을 때만 함수를 부른다)
-           [ -z "${ALARM[$id|AL]+x}${ALARM[$id|PN]+x}${ALARM[$id|PS]+x}${ALARM[$id|AS]+x}" ] || { alarm_del "$id|AL"; alarm_del "$id|PN"; alarm_del "$id|PS"; alarm_del "$id|AS"; } ;;
+           [ -z "${ALARM[$id|AL]+x}${ALARM[$id|PN]+x}${ALARM[$id|PS]+x}${ALARM[$id|AS]+x}${ALARM[$id|SG]+x}${ALARM[$id|AF]+x}" ] || { alarm_del "$id|AL"; alarm_del "$id|PN"; alarm_del "$id|PS"; alarm_del "$id|AS"; alarm_del "$id|SG"; alarm_del "$id|AF"; } ;;
       esac
       [ "$state" = "$old_state" ] || printf '%s\t%s\t%s\t%s\n' "$id" "$ts" "$old_state" "$state" >> "$PEND_CH"
     done < "$LEDGER"

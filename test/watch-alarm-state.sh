@@ -2,7 +2,7 @@
 # agent-bus-watch alarm.tsv: 손상 내성, 재시작 STALL 폭주 방지, 재알림(STALL·24시간 상한·분산), 감시 사건은 신호가 아님, 기록 정리·쓰기 재시도
 source "$(dirname "$0")/lib.sh"
 source "$(dirname "$0")/watch-helpers.sh"
-T_NOART_SEC=2; T_NOART_GRACE=0; T_STALL_SEC=3; T_STALL_GRACE=6; T_READ=1; T_REMIND=99999
+T_NOART_SEC=1000; T_NOART_GRACE=0; T_STALL_SEC=3; T_STALL_GRACE=6; T_READ=1; T_REMIND=99999
 alarms() { cat "$COWORK_STATE_DIR/alarm.tsv" 2>/dev/null; }
 
 # 손상된 alarm.tsv(비숫자·CRLF·공백·미래 값·탭 없는 줄)로 시작해도 감시가 죽지 않고 GONE·BLOCKED 를 낸다
@@ -57,7 +57,7 @@ start; sleep 14; stop
 check "STALL 은 한 번 확정되고" 1 "$(grep -E 'STALL\[pm\] rs ' "$EV" | grep -vc '재알림')"
 check "REMIND 간격마다 재알림한다" 1 "$([ "$(count 'STALL\[pm\] rs .*재알림')" -ge 1 ] && echo 1 || echo 0)"
 
-T_NOART_GRACE=4
+T_NOART_SEC=2; T_NOART_GRACE=4
 setup impl-q:p1:idle impl-r:p2:idle impl-s:p3:idle
 printf '%s\t%s\n' "lg|PN" "$((now - 10))" > "$COWORK_STATE_DIR/alarm.tsv"
 row lg "$((now - 90000))" pm impl-q "$SB/o.md" "$SB/out/lg.md" "$((now + 3600))" open > "$LEDGER"
@@ -66,7 +66,7 @@ start; sleep 9; stop
 check "25시간 전에 낸 긴 지시도 확정된 시점부터 재알림을 받는다" 1 "$([ "$(count 'NOART\[pm\] lg .*재알림')" -ge 1 ] && echo 1 || echo 0)"
 check "하루 넘게 전에 확정된 옛 행은 재알림하지 않는다" 0 "$(count 'OVERDUE\[pm\] old .*재알림')"
 
-T_NOART_GRACE=0; T_REMIND=4
+T_NOART_SEC=2; T_NOART_GRACE=0; T_REMIND=4
 setup impl-q:p1:idle
 { for i in 1 2 3 4; do row sp$i "$((now - 100))" pm impl-q "$SB/o.md" "$SB/out/sp$i.md" "$((now + 3600))" open; done; } > "$LEDGER"
 start; sleep 24; stop
