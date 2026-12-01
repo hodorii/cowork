@@ -86,15 +86,17 @@ check "25시간 전에 할당한 지시도 STALL 이 확정된 시점부터 재�
 # 첫 확정 경보(AF)가 25시간 전으로 기록된 행은 AS·AL 이 정상이어도 재알림하지 않는다. AF 가 깨져 없을 때는 할당 시각(ts) 기준
 T_STALL_GRACE=0; T_REMIND=2
 setup impl-q:p1:idle impl-r:p2:idle
-printf '%s\t%s\n' "af1|AS" "$((now - 100))" "af1|AF" "$((now - 90000))" "af1|SG" "$((now - 100))" "af2|AS" "$((now - 100))" "af2|AF" "x9" "af2|SG" "$((now - 100))" "af3|AL" "$((now - 100))" "af3|AF" "$((now - 90000))" "af4|AL" "$((now - 100))" "af4|AF" "bad" > "$COWORK_STATE_DIR/alarm.tsv"
+printf '%s\t%s\n' "af1|AS" "$((now - 100))" "af1|AF" "$((now - 90000))" "af1|SG" "$((now - 100))" "af2|AS" "$((now - 100))" "af2|AF" "x9" "af2|SG" "$((now - 100))" "af3|AL" "$((now - 100))" "af3|AF" "$((now - 90000))" "af4|AL" "$((now - 100))" "af4|AF" "bad" "af5|AF" "$((now - 90000))" > "$COWORK_STATE_DIR/alarm.tsv"
 row af1 "$((now - 1000))" pm impl-q "$SB/o.md" "$SB/out/af1.md" "$((now + 3600))" open > "$LEDGER"
 row af2 "$((now - 172800))" pm impl-r "$SB/o.md" "$SB/out/af2.md" "$((now + 3600))" open >> "$LEDGER"
 row af3 "$((now - 1000))" pm impl-q "$SB/o.md" "$SB/out/af3.md" "$((now - 500))" late >> "$LEDGER"
 row af4 "$((now - 172800))" pm impl-r "$SB/o.md" "$SB/out/af4.md" "$((now - 172000))" noart >> "$LEDGER"
+row af5 "$((now - 1000))" pm impl-q "$SB/o.md" "$SB/out/af5.md" "$((now - 500))" noart >> "$LEDGER"
 start; sleep 16; stop
 check "AF 가 25시간 전인 STALL 행은 재알림 0" 0 "$(count 'STALL\[pm\] af1 .*재알림')"
 check "AF 가 깨진 이틀 전 STALL 행은 재알림 0" 0 "$(count 'STALL\[pm\] af2 .*재알림')"
 check "AF 가 25시간 전인 late 행은 재알림 0" 0 "$(count 'OVERDUE\[pm\] af3 .*재알림')"
+check "AL 이 없어도 이미 있는 AF(25시간 전)를 덮어쓰지 않아 재알림 0" 0 "$(count 'NOART\[pm\] af5 .*재알림')"
 check "AF 가 깨진 이틀 전 noart 행은 재알림 0" 0 "$(count 'NOART\[pm\] af4 .*재알림')"
 T_REMIND=4
 
