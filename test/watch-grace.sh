@@ -1,34 +1,7 @@
 #!/usr/bin/env bash
 # agent-bus-watch 3단계: 확인 중 유예(T5·T9), working 무변화 상한(T6), GONE 즉시(T8), 확정 경보 1회와 재알림
 source "$(dirname "$0")/lib.sh"
-fake_herdr() { # $SB 준비 뒤 호출
-  mkdir -p "$SB/fakebin"
-  cat > "$SB/fakebin/herdr" <<'F'
-#!/usr/bin/env bash
-D="$COWORK_STATE_DIR"
-case "$1 $2" in
-  "agent list")
-    printf '{"result":{"agents":['; first=1
-    while IFS=: read -r n p st; do
-      [ -n "$n" ] || continue; [ -e "$D/gone.$n" ] && continue
-      [ -s "$D/status.$n" ] && st="$(cat "$D/status.$n")"
-      [ "$first" = 1 ] || printf ','; first=0
-      printf '{"name":"%s","pane_id":"%s","agent_status":"%s"}' "$n" "$p" "$st"
-    done < "$D/agents.conf"
-    printf ']}}\n' ;;
-  "agent read") echo "$3" >> "$D/reads.log"; cat "$D/screen.$3" 2>/dev/null ;;
-esac
-exit 0
-F
-  chmod +x "$SB/fakebin/herdr"; export PATH="$SB/fakebin:$PATH"
-}
-row() { printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$@"; }
-count() { grep -cE "$1" "$EV"; }
-setup() { new_sandbox; export COWORK_NOART_SEC="$T_NOART_SEC" COWORK_NOART_GRACE_SEC="$T_NOART_GRACE" COWORK_STALL_SEC="$T_STALL_SEC" COWORK_STALL_GRACE_SEC="$T_STALL_GRACE" COWORK_SCREEN_READ_SEC="$T_READ" COWORK_REMIND_SEC="$T_REMIND"; mkdir -p "$SB/lead"; EV="$COWORK_STATE_DIR/events.log"; LEDGER="$COWORK_STATE_DIR/ledger.tsv"; now="$(date +%s)"
-  printf '%s\n' "$@" > "$COWORK_STATE_DIR/agents.conf"; fake_herdr; }
-state_of() { awk -F'\t' -v i="$1" '$1==i{print $8}' "$LEDGER"; }
-start() { export COWORK_NOART_SEC="$T_NOART_SEC" COWORK_NOART_GRACE_SEC="$T_NOART_GRACE" COWORK_STALL_SEC="$T_STALL_SEC" COWORK_STALL_GRACE_SEC="$T_STALL_GRACE" COWORK_SCREEN_READ_SEC="$T_READ" COWORK_REMIND_SEC="$T_REMIND"; "$BIN/agent-bus-watch" --lead lead="$SB/lead" --interval 1 & WP=$!; }
-stop() { kill "$WP" 2>/dev/null; wait "$WP" 2>/dev/null; }
+source "$(dirname "$0")/watch-helpers.sh"
 T_NOART_SEC=2; T_NOART_GRACE=4; T_STALL_SEC=3; T_STALL_GRACE=99999; T_READ=0; T_REMIND=99999
 
 # T5: 대상 idle → 유예(4초) 동안은 조용하고, 지나면 확정 NOART 한 번. 이후 재알림은 REMIND 간격으로만
@@ -85,6 +58,8 @@ check "그때 NOART 가 따로 나지 않음" 0 "$(count 'NOART\[pm\] o2 ')"
 
 # T8: GONE·BLOCKED 는 유예 없이 즉시
 setup impl-x:p7:idle impl-b:p8:idle
+row gg1 "$now" pm impl-x "$SB/o.md" "$SB/out/gg1.md" "$((now+3600))" open > "$LEDGER"
+row gg2 "$now" pm impl-b "$SB/o.md" "$SB/out/gg2.md" "$((now+3600))" open >> "$LEDGER"
 start; sleep 2.5
 touch "$COWORK_STATE_DIR/gone.impl-x"; echo blocked > "$COWORK_STATE_DIR/status.impl-b"
 sleep 3
@@ -158,8 +133,10 @@ echo "멈춘 화면" > "$COWORK_STATE_DIR/screen.impl-w"
 row rr "$(date +%s)" pm impl-w "$SB/o.md" "$SB/out/rr.md" "$((now+3600))" open > "$LEDGER"
 start; sleep 9; stop
 check "화면 읽기는 분당 1회 이하" 1 "$([ "$(wc -l < "$COWORK_STATE_DIR/reads.log" 2>/dev/null || echo 0)" -le 1 ] && echo 1 || echo 0)"
+T_STALL_SEC=100; T_READ=0
 setup impl-w:p9:working
 echo "멈춘 화면" > "$COWORK_STATE_DIR/screen.impl-w"
+row nr "$(date +%s)" pm impl-w "$SB/o.md" "$SB/out/nr.md" "$((now+3600))" open > "$LEDGER"
 start; sleep 5; stop
-check "후보가 없으면 화면을 읽지 않는다" 0 "$(wc -l < "$COWORK_STATE_DIR/reads.log" 2>/dev/null || echo 0)"
+check "후보가 없으면(열린 행이 있어도 STALL 시각 전) 화면을 읽지 않는다" 0 "$(wc -l < "$COWORK_STATE_DIR/reads.log" 2>/dev/null || echo 0)"
 finish

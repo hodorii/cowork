@@ -57,4 +57,18 @@ touch -d '2 hours ago' "$COWORK_STATE_DIR/offset.ghost"
 echo "11-30 11:00:01 NOART[ghost] g2 impl-w 읽는 이가 사라진 태그" >> "$LOG"
 out="$(timeout 5 "$EV" pm --next)"
 check "1시간 넘게 안 읽은 이의 태그는 모두에게 보임" 1 "$(grep -c 'NOART\[ghost\] g2' <<< "$out")"
+
+# 읽는 이 판단은 태그별로 한 번만 stat 한다(같은 태그 사건이 여러 줄이어도)
+mkdir -p "$SB/fakestat"
+cat > "$SB/fakestat/stat" <<'F'
+#!/usr/bin/env bash
+case "$*" in *offset.ghost2*) echo x >> "$COWORK_STATE_DIR/stat.log" ;; esac
+exec /usr/bin/stat "$@"
+F
+chmod +x "$SB/fakestat/stat"
+timeout 2 "$EV" pm --next >/dev/null
+for i in 1 2 3 4 5; do echo "11-30 12:00:0$i NOART[ghost2] h$i impl-w 읽는 이 없는 태그" >> "$LOG"; done
+out="$(PATH="$SB/fakestat:$PATH" timeout 5 "$EV" pm --next)"
+check "읽는 이 없는 태그 사건이 모두 보인다" 5 "$(grep -c 'NOART\[ghost2\]' <<< "$out")"
+check "태그별로 stat 한 번" 1 "$(wc -l < "$COWORK_STATE_DIR/stat.log")"
 finish
