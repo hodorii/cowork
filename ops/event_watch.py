@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""외부 감시 통합: 설정의 소스(이슈 댓글·디스코드 채널·접수 보고서 폴더)의 새 항목을 cowork 사건 파일(events.log)에 한 줄씩 적는다.
+"""외부 감시 통합: 설정의 소스(이슈 댓글·디스코드 채널·접수 보고서 폴더·맥 카톡 방)의 새 항목을 cowork 사건 파일(events.log)에 한 줄씩 적는다.
 
 소스마다 owner(사건을 받는 팬, 예: 접수 전담 intake)와 handoff_owner(넘길 담당 총괄)를 두면 사건 줄이 `KIND[<owner>] <라벨> (넘길 곳 <handoff_owner>) 본문` 이 되어 그 총괄의 agent-events 필터(`\\[<owner>\\]`)와 배달기가 받는다.
 owner 가 없으면 `KIND[<라벨>] 본문`. 소스에는 reason·added·close_when 을 적어 인계 때 점검한다. `"enabled": false` 는 건너뛴다(권한·확정 대기 중인 것).
@@ -27,6 +27,7 @@ import urllib.request
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from agent_ops_config import load_config, resolve_path  # noqa: E402
 from event_log import append_event, sanitize_line  # noqa: E402
+import kakao_ax  # noqa: E402
 
 EVENT_TEXT_LIMIT = 260
 DISCORD_PAGE_SIZE = 50
@@ -43,6 +44,8 @@ def watch_state_path(watch_config: dict) -> pathlib.Path:
 def source_key(source: dict) -> str:
     if source["type"] == "github_issue_comments":
         return f"comments:{source['repo']}#{source['issue']}"
+    if source["type"] == "kakao_mac_ax":
+        return f"kakao:{source['room']}"
     if source["type"] == "report_files":
         return f"reports:{source['dir']}:{source.get('glob', '*.md')}"
     return f"discord:{source['channel_id']}"
@@ -135,13 +138,15 @@ def poll_report_files(source: dict, state: dict, emit) -> str:
     return f"새 {len(new_names)}건" if new_names else "새 항목 없음"
 
 
-def poll_source(source: dict, state: dict, emit, commit, is_dry_run: bool = False) -> str:
+def poll_source(source: dict, state: dict, emit, commit, is_dry_run: bool = False, kakao_mac=None) -> str:
     """새 항목을 emit 하고 상태를 갱신한다. 상태 문자열(기준선·새 N건·없음)을 돌려준다."""
     key = source_key(source)
     if source["type"] == "report_files":
         status = poll_report_files(source, state, emit)
         commit()
         return status
+    if source["type"] == "kakao_mac_ax":
+        return kakao_ax.poll_kakao(source, state, emit, commit, kakao_mac or kakao_ax.MacClient(source.get("host", "mac")), time.time(), key)
     last_id = state.get(key)
     if source["type"] == "github_issue_comments":
         items, kind, describe = fetch_issue_comments(source), "NEWCOMMENT", describe_comment
