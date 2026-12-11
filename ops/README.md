@@ -8,6 +8,7 @@
 | `agent-token-check [--dry-run\|--table]` | 매시 문맥 토큰·메모리 점검(LLM 없음). 기준 초과 팬에 프롬프트 |
 | `agent-event-watch [--once] [--dry-run]` | 외부 소스(이슈 댓글·디스코드 채널)의 새 글을 사건 파일에 한 줄씩 |
 | `agent-event-deliver [--once] [--dry-run]` | 쉬는 대상(`roles.<이름>.event_delivery`)에게 쌓인 사건을 입력칸이 비었을 때 prompt 로 한 번에 배달(Monitor 불필요). 급한 사건 먼저, 최소 간격, 중복 없음 |
+| `agent-ack <ID…> \| --all-before HH:MM \| --all \| --list` | 배달된 사건을 처리한 뒤 끈다. 꺼진 사건은 재배달·재알림 0, 안 꺼진 사건은 `event_delivery.remind_seconds`(기본 3600)마다 재알림. 급한 종류(urgent_kinds)는 최소 간격을 무시하고 즉시 배달, DONE 은 배달 없이 같은 대장 id 의 열린 경보를 끔 |
 | `agent-handoff <이름> [--note "…"] [--dry-run]` | 인계 한 명령: 일지 블록 확인·덧붙임 → 인계서 → 새 팬 → 이름 이전 → 새 세션 → 첫 지시 |
 | `agent-state <이름> [wait add\|done <번호\|글 일부>\|list]` | 인계 상태 파일(열린 지시·답 대기·오늘 끝난 일) 생성, 답 대기만 손으로 관리 |
 | `agent-takeover [--dry-run] <내 이름> <옛 팬>` | 교체 인수: 서비스·이름 확인, 보고 기록, 알림, 일지 확인 뒤 옛 팬 닫기 |
