@@ -25,6 +25,7 @@ NOART_GRACE_SEC="${COWORK_NOART_GRACE_SEC:-900}"
 STALL_GRACE_SEC="${COWORK_STALL_GRACE_SEC:-600}"
 SCREEN_READ_SEC="${COWORK_SCREEN_READ_SEC:-60}"
 REMIND_SEC="${COWORK_REMIND_SEC:-3600}"
+REPLAY_AGE_SEC="${COWORK_REPLAY_AGE_SEC:-86400}"
 SG_SAVE_SEC="${COWORK_SG_SAVE_SEC:-60}"
 REMIND_MAX_AGE_SEC="${COWORK_REMIND_MAX_AGE_SEC:-86400}"
 ALARM_FILE="$STATE_DIR/alarm.tsv"
@@ -49,8 +50,16 @@ US=$'\037'
 # queue_event "<id>|<ts>|<이전 상태>" 메시지  (키가 - 면 상태 변경 없는 사건)
 queue_event() { local key="$1"; shift; printf '%s%s%s %s\n' "$key" "$US" "$(date '+%m-%d %H:%M:%S')" "$*" >> "$PEND_EV"; }
 # 반영된 키(APPLIED)의 사건과 키가 - 인 사건만 낸다. 반영 안 된 변경은 다음 바퀴에 다시 판정해 다시 큐에 들어온다
+# 옛 행(할당 뒤 REPLAY_AGE_SEC 넘음)의 상태 변경은 행별 사건 대신 REPLAYROW 표식으로 올려 REPLAY 한 줄로 묶는다
+queue_row_event() { # <키> <종류> <메시지>
+  local key="$1" kind="$2"; shift 2
+  if [ $((now - ts)) -ge "$REPLAY_AGE_SEC" ]; then queue_event "$key" "REPLAYROW $kind"; else queue_event "$key" "$@"; fi
+}
 flush_events() {
-  [ -s "$PEND_EV" ] && awk -F"$US" -v applied="$APPLIED" 'BEGIN{while((getline l < applied) > 0) ok[l]=1} $1=="-" || ($1 in ok){print $2}' "$PEND_EV" >> "$EVENTS"
+  [ -s "$PEND_EV" ] && awk -F"$US" -v applied="$APPLIED" -v stamp="$(date '+%m-%d %H:%M:%S')" '
+    BEGIN{while((getline l < applied) > 0) ok[l]=1}
+    $1=="-" || ($1 in ok){ if ($2 ~ /^[0-9-]+ [0-9:]+ REPLAYROW /) { split($2, w, " "); kinds[w[4]]++; total++ } else print $2 }
+    END{ if (total) { out=""; n=split("DONE OVERDUE NOART", order, " "); for (i = 1; i <= n; i++) if (kinds[order[i]]) out = out (out == "" ? "" : "/") order[i] " " kinds[order[i]]; print stamp " REPLAY 옛 할당 " total "건(24시간 넘음) 장부만 정리, 행별 사건 생략: " out } }' "$PEND_EV" >> "$EVENTS"
   : > "$PEND_EV"; : > "$APPLIED"
 }
 # 읽은 뒤 덧붙거나 손으로 고친 줄을 잃지 않도록, 잠금 안에서 원장을 다시 읽어 상태 칸만 바꾸고
@@ -395,11 +404,11 @@ while true; do
           fi
         elif [ "$state" = open ]; then alarm_del "$id|PN"
         fi
-        if [ "$arrived" = 1 ]; then queue_event "$id|$ts|$old_state" "DONE[$owner] $id $target 산출물 도착: $artifact"; state=done
+        if [ "$arrived" = 1 ]; then queue_row_event "$id|$ts|$old_state" DONE "DONE[$owner] $id $target 산출물 도착: $artifact"; state=done
         elif [ "$is_token_done" = 1 ]; then
           # 보고함 완료 표식만 인정한 경우: 산출물 칸의 파일이 없으면 그 사실을 붙인다
           missing=""; case "$artifact" in grep:*|fix:*) ;; *) [ -e "$artifact" ] || missing=" (산출물 파일 없음: $artifact)" ;; esac
-          queue_event "$id|$ts|$old_state" "DONE[$owner] $id $target 완료 표식([끝:$id]) 인정$missing"; state=done
+          queue_row_event "$id|$ts|$old_state" DONE "DONE[$owner] $id $target 완료 표식([끝:$id]) 인정$missing"; state=done
         elif [ "$state" = unaccepted ]; then
           # 지시 뒤에 working 전이를 봤을 때만(10분 안에서) 접수된 것으로 본다. 아니면 경보만 낸다
           if [ "$st" = working ] && [ "${TRANS_AT[$target]:-0}" -ge "$ts" ] && [ $((now - ts)) -lt 600 ]; then state=open
@@ -409,11 +418,11 @@ while true; do
         elif [ "$noart_action" = confirm ]; then
           alarm_del "$id|PN"; alarm_stamp "$id|AL"; alarm_first_alert "$id"
           # 기한도 지난 지시는 NOART 와 OVERDUE 를 연달아 내지 않고 하나(OVERDUE)로 낸다
-          if [ "$now" -ge "$due" ]; then queue_event "$id|$ts|$old_state" "OVERDUE[$owner] $id $target 기한 초과·멈췄는데($st) 산출물 없음: $artifact"; state=late
-          else queue_event "$id|$ts|$old_state" "NOART[$owner] $id $target 멈췄는데($st) 산출물 없음: $artifact"; state=noart; fi
+          if [ "$now" -ge "$due" ]; then queue_row_event "$id|$ts|$old_state" OVERDUE "OVERDUE[$owner] $id $target 기한 초과·멈췄는데($st) 산출물 없음: $artifact"; state=late
+          else queue_row_event "$id|$ts|$old_state" NOART "NOART[$owner] $id $target 멈췄는데($st) 산출물 없음: $artifact"; state=noart; fi
         elif [ "$state" != late ] && [ "$now" -ge "$due" ]; then
           alarm_del "$id|PN"; alarm_stamp "$id|AL"; alarm_first_alert "$id"
-          queue_event "$id|$ts|$old_state" "OVERDUE[$owner] $id $target 기한 초과($st): $artifact"; state=late
+          queue_row_event "$id|$ts|$old_state" OVERDUE "OVERDUE[$owner] $id $target 기한 초과($st): $artifact"; state=late
         fi ;;
       esac
       case "$state" in
