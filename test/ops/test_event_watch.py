@@ -115,6 +115,15 @@ class ReportFilesTest(unittest.TestCase):
             self.assertNotIn("NOSECRET", emitted[0][2])
 
 
+class ReportFolderMissingTest(unittest.TestCase):
+    def test_missing_folder_raises_and_keeps_state(self):
+        source = {"type": "report_files", "label": "포럼", "dir": "/tmp/없는-보고서-폴더-xyz"}
+        state = {watch.source_key(source): ["a.md", "b.md"]}
+        with self.assertRaises(FileNotFoundError):
+            watch.poll_source(source, state, lambda *a: None, lambda: None)
+        self.assertEqual(state[watch.source_key(source)], ["a.md", "b.md"])
+
+
 class SharedKeyTest(unittest.TestCase):
     def run_cycle(self, sources):
         old, new = {**CHANNEL_SOURCE, "enabled": False}, CHANNEL_SOURCE

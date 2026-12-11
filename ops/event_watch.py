@@ -117,12 +117,15 @@ def poll_report_files(source: dict, state: dict, emit) -> str:
     """접수 보고서 폴더의 새 파일을 사건으로 낸다(NEWREPORT). 본문은 싣지 않고 파일 이름만 — 원문(고객 글)은 배달하지 않는다."""
     key = source_key(source)
     directory = pathlib.Path(source["dir"]).expanduser()
+    if not directory.is_dir():
+        raise FileNotFoundError(f"보고서 폴더가 없다({directory}) — 상태를 바꾸지 않는다")
     names = sorted(path.name for path in directory.glob(source.get("glob", "*.md")))
     seen = state.get(key)
     state[key] = names
     if seen is None:
         return f"기준선 {len(names)}개"
-    new_names = [name for name in names if name not in set(seen)]
+    seen_names = set(seen)
+    new_names = [name for name in names if name not in seen_names]
     for name in new_names:
         text = f"{one_line(name, 200)}"
         if source.get("owner"):
