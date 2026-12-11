@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """외부 감시 통합: 설정의 소스(이슈 댓글·디스코드 채널)의 새 항목을 cowork 사건 파일(events.log)에 한 줄씩 적는다.
 
-소스는 두 층이다: layer "common"(역할이 바뀌어도 늘 보는 곳)과 "current"(지금 일에 맞춘 것 — reason·added·close_when 을 적는다).
-`"enabled": false` 인 소스는 건너뛴다(권한·확정 대기 중인 것).
+소스마다 owner(책임 총괄)를 두면 사건 줄이 `KIND[<owner>] <라벨> 본문` 이 되어 그 총괄의 agent-events 필터(`\[<owner>\]`)와 배달기가 받는다.
+owner 가 없으면 `KIND[<라벨>] 본문`. 소스에는 reason·added·close_when 을 적어 인계 때 점검한다. `"enabled": false` 는 건너뛴다(권한·확정 대기 중인 것).
 
 감시받는 에이전트는 `agent-events <이름> --merged` 하나만 걸면 된다. 소스 설정: 운영 설정의 event_watch_config.
 마지막으로 본 id 는 상태 파일에 두어 재시작해도 중복·누락이 없다(첫 실행은 기준선만 잡는다).
@@ -119,7 +119,10 @@ def poll_source(source: dict, state: dict, emit, commit) -> str:
         return f"기준선 {state[key]}"
     new_items = select_new_items(items, last_id)
     for item in new_items:
-        emit(kind, source["label"], describe(item))
+        if source.get("owner"):
+            emit(kind, source["owner"], f"{source['label']} {describe(item)}")
+        else:
+            emit(kind, source["label"], describe(item))
         state[key] = int(item["id"])
         commit()
     return f"새 {len(new_items)}건" if new_items else "새 항목 없음"

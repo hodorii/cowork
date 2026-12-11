@@ -17,6 +17,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from agent_ops_config import load_config, resolve_path, role_of  # noqa: E402
+from event_log import append_event  # noqa: E402
 import handoff_state  # noqa: E402
 import herdr_io  # noqa: E402
 import token_check_lib  # noqa: E402
@@ -26,7 +27,7 @@ COWORK_HOME = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_TEMPLATE = COWORK_HOME / "ops/templates/HANDOFF-TEMPLATE.md"
 SECTION_KEYS = (("열린 일", "open"), ("답 대기", "waiting"), ("끝난 일", "done"))
 READY_TIMEOUT_MS = 40_000
-FIRST_PROMPT_ATTEMPTS = 6
+FIRST_PROMPT_ATTEMPTS = 3
 
 
 class HandoffError(Exception):
@@ -40,18 +41,19 @@ def session_context_k(agent: dict) -> str:
     return f"{tokens // 1000}" if tokens else "?"
 
 
-def has_worklog_block(worklog_text: str, pane_id: str, name: str) -> bool:
+def has_worklog_block(worklog_text: str, pane_id: str) -> bool:
+    """제목 끝 괄호 목록에 이 세션의 팬 id 가 있어야 한다. 이름은 인계마다 같아(<이름>-old) 앞 세션 블록과 구분되지 않는다."""
     headings = [line for line in worklog_text.splitlines() if line.startswith("## ")]
-    pattern = re.compile(rf"\((?:.*, )?(?:{re.escape(pane_id)}|{re.escape(name)})(?:, .*)?\)\s*$")
+    pattern = re.compile(rf"\((?:.*, )?{re.escape(pane_id)}(?:, .*)?\)\s*$")
     return any(pattern.search(line) for line in headings)
 
 
 def ensure_worklog_block(config: dict, name: str, agent: dict, now: datetime.datetime, is_dry_run: bool) -> str:
-    """오늘 일지에 이 팬의 블록(제목 끝 괄호에 팬 id 또는 <이름>-old)이 없으면 일지 초안을 덧붙인다. agent-takeover 가 같은 기준으로 확인한다."""
+    """오늘 일지에 이 팬의 블록(제목 끝 괄호에 팬 id)이 없으면 일지 초안을 덧붙인다. agent-takeover 가 같은 기준으로 확인한다."""
     role = role_of(config, name)
     worklog = resolve_path(config, config["worklog_dir"]) / f"{now:%Y%m%d}.md"
     existing = worklog.read_text(encoding="utf-8") if worklog.exists() else ""
-    if has_worklog_block(existing, agent["pane_id"], f"{name}-old"):
+    if has_worklog_block(existing, agent["pane_id"]):
         return f"일지 블록 있음({worklog})"
     state_dir = herdr_io.cowork_state_dir()
     draft = worklog_draft.build_draft(
@@ -110,15 +112,15 @@ def agent_lines_for(config: dict, name: str) -> list[str]:
     return [f"- {agent['name']} {agent['pane_id']} ({agent.get('agent_status')})" for agent in herdr_io.list_agents() if agent.get("name") in names]
 
 
-def current_watch_lines(config: dict) -> list[str]:
-    """감시 설정의 current 층 소스를 인계서에 옮긴다. 점검은 새 세션이 한다(닫는 조건 지난 것 빼기, 새 일 넣기)."""
+def current_watch_lines(config: dict, name: str = "") -> list[str]:
+    """감시 설정에서 이 총괄이 owner 인 소스를 인계서에 옮긴다(owner 없는 소스는 pm 몫). 점검은 새 세션이 한다(닫는 조건 지난 것 빼기, 새 일 넣기)."""
     if "event_watch_config" not in config:
         return []
     watch_config = json.loads(resolve_path(config, config["event_watch_config"]).read_text(encoding="utf-8"))
     lines = [f"- {source['label']} — {source.get('reason', '이유 없음')} (추가 {source.get('added', '?')}, 닫는 조건: {source.get('close_when', '없음')})"
              + ("" if source.get("enabled", True) else " [꺼짐]")
-             for source in watch_config["sources"] if source.get("layer") == "current"]
-    return lines + ["- 점검: 닫는 조건이 지난 것은 설정에서 빼고, 새 일에 맞는 것을 넣는다(common 은 건드리지 않는다)."]
+             for source in watch_config["sources"] if source.get("owner", config.get("default_watch_owner", "pm")) == name]
+    return lines + ["- 점검: 닫는 조건이 지난 것은 설정에서 빼고, 새 일에 맞는 것을 넣는다. owner 를 넘길 소스는 새 owner 로 바꾼다. pm 의 디스코드 소통(discord-pm-watch)은 상시라 건드리지 않는다."]
 
 
 def pane_id_from(result) -> str:
@@ -149,7 +151,8 @@ def send_with_retry(name: str, text: str) -> None:
     for _ in range(FIRST_PROMPT_ATTEMPTS):
         if herdr_io.send_prompt(name, text):
             return
-        herdr_io.run_herdr(["agent", "wait", name, "--until", "idle", "--timeout", "10000"], timeout=20)
+        herdr_io.run_herdr(["agent", "wait", name, "--until", "idle", "--timeout", "8000"], timeout=12)
+    herdr_io.handoff_marker_path(name).unlink(missing_ok=True)
     raise HandoffError(f"새 세션({name})에 지시를 넣지 못했다 — 새 팬에서 인계서를 직접 읽게 하고, 끝나면 agent-takeover 를 실행한다")
 
 
@@ -183,7 +186,7 @@ def main() -> int:
     handoff_path = next_handoff_path(resolve_path(config, role["handoff_dir"]), name, now)
     role_file = str(resolve_path(config, role["role_file"]))
     text = render_handoff(template_path.read_text(encoding="utf-8"), name, me, role_file, sections, agent_lines_for(config, name),
-                          arguments.note, now, handoff_path.stem.rsplit("-", 1)[-1], current_watch_lines(config))
+                          arguments.note, now, handoff_path.stem.rsplit("-", 1)[-1], current_watch_lines(config, name))
     takeover = f"AGENT_OPS_CONFIG={config_path} {COWORK_HOME}/bin/agent-takeover {name} {name}-old"
     first_instruction = f"{role_file} 를 읽고, 인계서 {handoff_path} 를 읽고, 그대로 이어받는다. 마지막 단계로 `{takeover}` 를 실행한다."
     if is_dry_run:
@@ -203,8 +206,11 @@ def main() -> int:
     try:
         new_pane = start_new_session(name, me["pane_id"], me.get("cwd") or os.getcwd(), role)
     except Exception:
-        herdr_io.run_herdr(["agent", "rename", me["pane_id"], name])
+        restored = herdr_io.run_herdr(["agent", "rename", me["pane_id"], name])
         marker.unlink(missing_ok=True)
+        if restored.returncode != 0:
+            append_event(f"{now:%m-%d %H:%M:%S} ATTN[{name}] 인계 실패 뒤 이름을 되돌리지 못했다 — herdr agent rename {me['pane_id']} {name} 로 직접 되돌릴 것")
+            print(f"경고: 옛 팬 이름이 {name}-old 로 남았다. `herdr agent rename {me['pane_id']} {name}` 로 직접 되돌린다.", file=sys.stderr)
         raise
     herdr_io.run_herdr(["pane", "rename", new_pane, f"{name} · 인계 이어받기"])
     send_with_retry(name, f"/rename {name}")

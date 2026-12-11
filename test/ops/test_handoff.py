@@ -49,15 +49,15 @@ class WatchLinesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             watch = pathlib.Path(directory) / "w.json"
             watch.write_text(json.dumps({"sources": [
-                {"layer": "common", "label": "#공통"},
-                {"layer": "current", "label": "#262", "reason": "고도화", "added": "12-01", "close_when": "승인 끝"},
-                {"layer": "current", "label": "DM", "enabled": False}]}), encoding="utf-8")
-            lines = handoff.current_watch_lines({"repo_root": pathlib.Path(directory), "event_watch_config": "w.json"})
+                {"owner": "other", "label": "#남의것"},
+                {"owner": "me", "label": "#262", "reason": "고도화", "added": "12-01", "close_when": "승인 끝"},
+                {"owner": "me", "label": "DM", "enabled": False}]}), encoding="utf-8")
+            lines = handoff.current_watch_lines({"repo_root": pathlib.Path(directory), "event_watch_config": "w.json"}, "me")
             text = "\n".join(lines)
             self.assertIn("#262 — 고도화 (추가 12-01, 닫는 조건: 승인 끝)", text)
             self.assertIn("DM", text)
             self.assertIn("[꺼짐]", text)
-            self.assertNotIn("#공통", text)
+            self.assertNotIn("#남의것", text)
 
 
 class HandoffDocTest(unittest.TestCase):
@@ -77,11 +77,10 @@ class HandoffDocTest(unittest.TestCase):
 
     def test_worklog_block_detected_by_pane_id_or_name_only_in_headings(self):
         log = "## 10:00~11:00 · 일 (pm-old, w:p9)\n본문 w:p7\n## 12:00 · 다른 (x)\n"
-        self.assertTrue(handoff.has_worklog_block(log, "w:p9", "pm-old"))
-        self.assertTrue(handoff.has_worklog_block(log, "w:p9", "zzz"))
-        self.assertFalse(handoff.has_worklog_block(log, "w:p7", "pm"))
-        self.assertFalse(handoff.has_worklog_block("## 10:00 · 일 (pm-old, w:p90)\n", "w:p9", "pm-old-x"))
-        self.assertFalse(handoff.has_worklog_block("## 10:00 · pm 교체 인수 (other)\n", "w:p9", "pm"))
+        self.assertTrue(handoff.has_worklog_block(log, "w:p9"))
+        self.assertFalse(handoff.has_worklog_block(log, "w:p7"))
+        self.assertFalse(handoff.has_worklog_block("## 10:00 · 일 (pm-old, w:p90)\n", "w:p9"))
+        self.assertFalse(handoff.has_worklog_block("## 10:00 · 일 (pm-old, w:p3)\n", "w:p9"))
 
 
 if __name__ == "__main__":

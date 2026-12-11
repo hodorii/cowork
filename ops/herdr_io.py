@@ -90,6 +90,8 @@ def delivery_blocker(agent: dict | None) -> str | None:
     status = agent.get("agent_status", "unknown")
     if status not in DELIVERABLE_STATUSES:
         return f"상태 {status}"
+    if agent.get("agent") != "claude":
+        return f"{agent.get('agent')} 는 입력칸 판정을 지원하지 않는다(claude 만 지원)"
     pane = run_herdr(["pane", "read", agent["pane_id"], "--ansi"], timeout=20)
     if pane.returncode != 0:
         return "입력칸 읽기 실패"

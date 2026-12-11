@@ -7,7 +7,9 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import subprocess
 import sys
+import tempfile
 
 CONFIG_ENV = "AGENT_OPS_CONFIG"
 
@@ -31,3 +33,18 @@ def role_of(config: dict, name: str) -> dict:
         return config["roles"][name]
     except KeyError:
         sys.exit(f"설정 roles 에 '{name}' 이 없다")
+
+
+def notify(config: dict, text: str) -> bool:
+    """설정 notify_command 로 본문을 보낸다(마지막 인자 = 본문 파일 경로). 명령이 없거나 실패하면 False."""
+    command = [str(resolve_path(config, part)) if part.endswith(".py") else part for part in config.get("notify_command", [])]
+    if not command:
+        return False
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as body_file:
+        body_file.write(text)
+    try:
+        return subprocess.run([*command, body_file.name], capture_output=True, timeout=60, check=False).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+    finally:
+        pathlib.Path(body_file.name).unlink(missing_ok=True)

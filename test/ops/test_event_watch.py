@@ -80,6 +80,16 @@ class StateFileTest(unittest.TestCase):
             self.assertEqual(watch.load_state(path), {})
 
 
+class OwnerRoutingTest(unittest.TestCase):
+    def test_owner_becomes_event_tag_and_label_moves_into_text(self):
+        emitted = []
+        source = {**CHANNEL_SOURCE, "owner": "review-ncp-lead"}
+        with mock.patch.object(watch, "fetch_channel_messages", return_value=[message(2)]):
+            watch.poll_source(source, {watch.source_key(source): 1}, lambda *a: emitted.append(a), lambda: None)
+        self.assertEqual(emitted[0][:2], ("NEWMSG", "review-ncp-lead"))
+        self.assertTrue(emitted[0][2].startswith("#채널 "))
+
+
 class DisabledSourceTest(unittest.TestCase):
     def test_disabled_source_is_not_polled(self):
         disabled = {**CHANNEL_SOURCE, "enabled": False}

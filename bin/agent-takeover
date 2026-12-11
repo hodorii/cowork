@@ -46,11 +46,11 @@ if [ -z "$old_pane_id" ]; then fail_check "옛 팬 '$old_pane_ref' 를 찾지 �
 
 today_worklog="$worklog_dir/$(date +%Y%m%d).md"
 has_worklog_block=0
-# 제목 끝 괄호 목록(세션 이름, 팬 id)의 한 항목과 정확히 같아야 한다
+# 제목 끝 괄호 목록에 옛 팬 id 가 있어야 한다(이름은 인계마다 같아 앞 세션 블록과 구분되지 않는다)
 if [ -n "$old_pane_id" ] && [ -f "$today_worklog" ] \
-   && grep -E '^## ' "$today_worklog" | grep -qE "\((.*, )?(${old_pane_id}|${old_name})(, .*)?\)[[:space:]]*$"; then has_worklog_block=1; fi
+   && grep -E '^## ' "$today_worklog" | grep -qE "\((.*, )?${old_pane_id}(, .*)?\)[[:space:]]*$"; then has_worklog_block=1; fi
 if [ "$has_worklog_block" = 1 ]; then report "OK   옛 팬 일지 블록 있음($today_worklog)"
-elif [ -n "$old_pane_id" ]; then fail_check "옛 팬 $old_name($old_pane_id) 의 일지 블록이 오늘 일지에 없다 — 닫지 않는다"; fi
+elif [ -n "$old_pane_id" ]; then fail_check "옛 팬 $old_name($old_pane_id) 의 일지 블록이 오늘 일지에 없다 — 닫지 않는다(블록 제목 끝 괄호에 팬 id 를 넣는다)"; fi
 
 stamp="$(date '+%m-%d %H:%M')"
 progress_line="- $stamp $my_name: [교체 인수] ${old_name:-$old_pane_ref}(${old_pane_id:-?}) → 새 세션(${HERDR_PANE_ID:-?})"
@@ -82,6 +82,6 @@ elif [ -n "$old_pane_id" ] && [ "$is_dry_run" = 0 ]; then
 fi
 
 marker="${COWORK_STATE_DIR:-$HOME/.agents/cowork/state}/handoff.$my_name"
-[ "$is_dry_run" = 0 ] && [ "$failed_checks" -eq 0 ] && rm -f "$marker"
+[ "$is_dry_run" = 0 ] && [ "$current_name" = "$my_name" ] && rm -f "$marker"
 [ "$has_worklog_block" = 0 ] && [ -n "$old_pane_id" ] && exit 3
 [ "$failed_checks" -eq 0 ] || exit 1

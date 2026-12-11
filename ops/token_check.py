@@ -95,7 +95,7 @@ def check_tokens(is_dry_run: bool, now: datetime.datetime) -> tuple[list[str], l
                 usage["context_tokens"], usage["status"], usage["idle_minutes"],
                 usage["last_user_text"], herdr_io.input_box_has_text(pane_text),
             )
-        if action and name == ALERT_NAME and herdr_io.input_box_has_text(pane_text):
+        if action and (herdr_io.is_handoff_in_progress(name) or (name == ALERT_NAME and herdr_io.input_box_has_text(pane_text))):
             action = None
         note = action or ("휴지·새 세션 필요(전송 안 함)" if lib.needs_fresh_session(
             usage["context_tokens"], usage["status"], usage["idle_minutes"]) else "정상")

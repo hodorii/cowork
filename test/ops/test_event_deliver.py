@@ -120,6 +120,29 @@ class DeliverOnceTest(unittest.TestCase):
                 self.assertIn("동작 중", deliver.deliver_once("pm", {}, False))
 
 
+class StallAlertTest(unittest.TestCase):
+    def test_long_hold_raises_one_alert_and_delivery_resets_it(self):
+        alerts = []
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"COWORK_STATE_DIR": directory}), \
+                mock.patch.object(deliver, "NOTIFY", alerts.append), \
+                mock.patch.object(deliver, "read_new_event_lines", return_value=["12-11 10:00:00 BLOCKED[x] 승인 대기"]), \
+                mock.patch.object(deliver.herdr_io, "agent_info", return_value=None), \
+                mock.patch.object(deliver.herdr_io, "delivery_blocker", return_value="대상 없음"):
+            deliver.deliver_once("pm", {}, False, 1000.0)
+            deliver.deliver_once("pm", {}, False, 1000.0 + deliver.STALL_SECONDS_URGENT + 1)
+            deliver.deliver_once("pm", {}, False, 1000.0 + deliver.STALL_SECONDS_URGENT + 70)
+            self.assertEqual(len(alerts), 1)
+            self.assertIn("DELIVERSTALL[pm]", alerts[0])
+            self.assertIn("DELIVERSTALL[pm]", (pathlib.Path(directory) / "events.log").read_text(encoding="utf-8"))
+
+    def test_long_line_is_never_cut_inline(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"COWORK_STATE_DIR": directory}):
+            line = "12-11 10:00:00 ATTN[pm] " + "가" * 400 + " 배포 승인"
+            text, path = deliver.build_prompt("pm", [line], 15, NOW)
+            self.assertIsNone(path)
+            self.assertIn("배포 승인", text)
+
+
 class InputBoxTest(unittest.TestCase):
     def test_multiline_and_scrolled_and_missing_prompt_are_treated_as_typing(self):
         import herdr_io

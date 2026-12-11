@@ -70,7 +70,7 @@ gather() {
   declare -gA NEW_RCUR=()
   if [ "$is_merged" = 1 ]; then
     while IFS= read -r f; do
-      n="$(wc -l < "$f")"; c="${RCUR[$f]:-0}"; [ "$n" -lt "$c" ] && c=0
+      n="$(wc -l < "$f")"; c="${RCUR[$f]:-0}"; [ "$n" -lt "$c" ] && c="$n"
       NEW_RCUR[$f]="$n"
       [ "$n" -gt "$c" ] || continue
       while IFS= read -r line; do
