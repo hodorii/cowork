@@ -1,0 +1,3 @@
+#!/bin/sh
+# agent-ack: ops/event_ack.py 실행 래퍼. 처리한 사건을 끈다 — agent-ack <ID...> | --all-before "HH:MM" | --all | --list
+exec python3 "$(CDPATH= cd -- "$(dirname -- "$(readlink -f "$0")")/.." && pwd)/ops/event_ack.py" "$@"
