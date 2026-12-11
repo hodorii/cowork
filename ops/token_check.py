@@ -93,7 +93,7 @@ def check_tokens(is_dry_run: bool, now: datetime.datetime) -> tuple[list[str], l
         else:
             action = lib.judge_agent(
                 usage["context_tokens"], usage["status"], usage["idle_minutes"],
-                usage["last_user_text"], herdr_io.input_box_has_text(pane_text),
+                usage["last_user_text"], herdr_io.input_box_has_text(pane_text), HANDOVER_TOKENS_BY_AGENT.get(name),
             )
         if action and (herdr_io.is_handoff_in_progress(name) or (name == ALERT_NAME and herdr_io.input_box_has_text(pane_text))):
             action = None

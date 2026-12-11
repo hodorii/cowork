@@ -98,5 +98,11 @@ class MinutesTest(unittest.TestCase):
         self.assertIsNone(lib.minutes_between(None, now))
 
 
+class PerAgentHandoverTest(unittest.TestCase):
+    def test_lower_threshold_for_one_agent_only(self):
+        self.assertEqual(lib.judge_agent(120_000, "idle", 5, "작업", False, 100_000), lib.ACTION_HANDOVER)
+        self.assertIsNone(lib.judge_agent(120_000, "idle", 5, "작업", False))
+
+
 if __name__ == "__main__":
     unittest.main()

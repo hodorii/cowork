@@ -103,6 +103,7 @@ def judge_agent(
     idle_minutes: int | None,
     last_user_text: str | None,
     has_typed_input: bool,
+    handover_tokens: int | None = None,
 ) -> str | None:
     """보낼 조치(ACTION_*)를 돌려주고, 보내지 않을 때는 None."""
     if context_tokens is None or status in ("blocked", "waiting"):
@@ -111,7 +112,7 @@ def judge_agent(
         return None
     is_recent = status == "working" or (idle_minutes is not None and idle_minutes <= RECENT_MINUTES)
     if is_recent:
-        return ACTION_HANDOVER if context_tokens > HANDOVER_TOKENS else None
+        return ACTION_HANDOVER if context_tokens > (handover_tokens or HANDOVER_TOKENS) else None
     return None
 
 
