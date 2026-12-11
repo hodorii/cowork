@@ -1,0 +1,11 @@
+[Unit]
+Description=토큰·메모리 점검 타이머 (매시 57분)
+
+[Timer]
+OnCalendar=*-*-* *:57:00
+AccuracySec=30s
+Persistent=false
+Unit=@SERVICE_UNIT@
+
+[Install]
+WantedBy=timers.target

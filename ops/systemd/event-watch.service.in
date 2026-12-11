@@ -1,0 +1,13 @@
+[Unit]
+Description=외부 감시 통합 (이슈 댓글·디스코드 채널 → cowork 사건 파일)
+
+[Service]
+Type=simple
+WorkingDirectory=@WORKDIR@
+Environment=AGENT_OPS_CONFIG=@OPS_CONFIG@
+ExecStart=@COWORK_HOME@/bin/agent-event-watch
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

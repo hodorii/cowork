@@ -1,0 +1,9 @@
+[Unit]
+Description=토큰·메모리 점검 (LLM 없음, 정상 회차 토큰 0)
+
+[Service]
+Type=oneshot
+WorkingDirectory=@WORKDIR@
+Environment=AGENT_OPS_CONFIG=@OPS_CONFIG@
+ExecStart=@COWORK_HOME@/bin/agent-token-check
+TimeoutStartSec=300
