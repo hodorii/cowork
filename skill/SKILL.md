@@ -194,6 +194,7 @@ while timeout 0.05 tmux wait-for <채널> 2>/dev/null; do :; done
   "중단됐다" 를 구분하지 못한다.
 - 🔴 **침묵을 성공으로 읽지 마라.** 감시는 완료뿐 아니라 **승인 대기 · 산출물 없는 지속
   `idle` · 에이전트 소멸**도 이벤트로 내야 한다.
+- 감시는 `agent-events <이름> --merged` 하나만 건다(외부 소스는 `agent-event-watch` 가 같은 사건 파일에 적는다). 교체 인수는 `agent-takeover <내 이름> <옛 팬>`, 일지 초안은 `agent-worklog-draft <이름>`(`ops/README.md`).
 - 배경으로 장시간 작업을 시작하면 `agent-report longrun` 으로 등록한다(규칙은 `guide/멀티에이전트-협업.md` 의 "배경 장시간 작업은 등록한다").
 - 배경 작업은 `--no-focus`. 사용자가 요청하지 않았으면 포커스를 뺏지 않는다.
 - **내가 만들지 않은 세션·윈도·탭·팬은 닫지 않는다.**
