@@ -47,11 +47,11 @@ def has_worklog_block(worklog_text: str, pane_id: str, name: str) -> bool:
 
 
 def ensure_worklog_block(config: dict, name: str, agent: dict, now: datetime.datetime, is_dry_run: bool) -> str:
-    """오늘 일지에 이 팬의 블록이 없으면 일지 초안을 덧붙여 만든다. 돌려주는 값은 한 줄 설명."""
+    """오늘 일지에 이 팬의 블록(제목 끝 괄호에 팬 id 또는 <이름>-old)이 없으면 일지 초안을 덧붙인다. agent-takeover 가 같은 기준으로 확인한다."""
     role = role_of(config, name)
     worklog = resolve_path(config, config["worklog_dir"]) / f"{now:%Y%m%d}.md"
     existing = worklog.read_text(encoding="utf-8") if worklog.exists() else ""
-    if has_worklog_block(existing, agent["pane_id"], name):
+    if has_worklog_block(existing, agent["pane_id"], f"{name}-old"):
         return f"일지 블록 있음({worklog})"
     state_dir = herdr_io.cowork_state_dir()
     draft = worklog_draft.build_draft(
