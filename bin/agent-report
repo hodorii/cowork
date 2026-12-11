@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # agent-report — 하위 에이전트가 감시에 사건·상태를 직접 올린다.
+# 보고 문장 종결 규칙: ~/w/.kiro/guides/herdr-멀티에이전트-협업.md 4.1
 # usage: agent-report blocked "<사유>" [--name <에이전트 이름>]
 #   결정 대기·권한 거부·시험 실패 판정 대기처럼 사람·상위 판단이 없으면 못 가는 때 바로 쓴다.
 #        agent-report longrun <라벨> --file <진행 파일> --every <분> [--name <이름>]
