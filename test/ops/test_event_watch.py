@@ -1,0 +1,102 @@
+import datetime
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "ops"))
+import event_watch as watch  # noqa: E402
+
+COMMENT_SOURCE = {"type": "github_issue_comments", "label": "#262", "repo": "o/r", "issue": 262, "workdir": "~"}
+CHANNEL_SOURCE = {"type": "discord_channel", "label": "#채널", "channel_id": "9"}
+
+
+def comment(comment_id, body="본문"):
+    return {"id": comment_id, "user": {"login": "u"}, "created_at": "2026-12-11T02:00:00Z", "body": body, "html_url": "http://x"}
+
+
+def message(message_id, content="글"):
+    return {"id": str(message_id), "author": {"username": "n", "global_name": "이름"}, "timestamp": "2026-12-11T02:00:00+00:00", "content": content, "attachments": []}
+
+
+class PollSourceTest(unittest.TestCase):
+    def poll(self, source, state, fetched, fetch_name):
+        emitted = []
+        with mock.patch.object(watch, fetch_name, return_value=fetched):
+            status = watch.poll_source(source, state, lambda *args: emitted.append(args), lambda: None)
+        return status, emitted
+
+    def test_first_run_sets_baseline_without_emitting(self):
+        state = {}
+        status, emitted = self.poll(COMMENT_SOURCE, state, [comment(5), comment(9)], "fetch_issue_comments")
+        self.assertEqual(emitted, [])
+        self.assertEqual(state[watch.source_key(COMMENT_SOURCE)], 9)
+        self.assertIn("기준선", status)
+
+    def test_only_newer_items_emitted_in_order_once(self):
+        state = {watch.source_key(COMMENT_SOURCE): 5}
+        items = [comment(9), comment(7), comment(5)]
+        _, emitted = self.poll(COMMENT_SOURCE, state, items, "fetch_issue_comments")
+        self.assertEqual([args[2].split()[0] for args in emitted], ["u", "u"])
+        self.assertEqual(state[watch.source_key(COMMENT_SOURCE)], 9)
+        _, emitted_again = self.poll(COMMENT_SOURCE, state, items, "fetch_issue_comments")
+        self.assertEqual(emitted_again, [])
+
+    def test_state_advances_per_item_via_commit(self):
+        state = {watch.source_key(CHANNEL_SOURCE): 1}
+        committed = []
+        with mock.patch.object(watch, "fetch_channel_messages", return_value=[message(2), message(3)]):
+            watch.poll_source(CHANNEL_SOURCE, state, lambda *a: None, lambda: committed.append(dict(state)))
+        self.assertEqual([snap[watch.source_key(CHANNEL_SOURCE)] for snap in committed], [2, 3])
+
+    def test_discord_kind_and_label(self):
+        state = {watch.source_key(CHANNEL_SOURCE): 1}
+        _, emitted = self.poll(CHANNEL_SOURCE, state, [message(2)], "fetch_channel_messages")
+        self.assertEqual(emitted[0][:2], ("NEWMSG", "#채널"))
+
+
+class FormatTest(unittest.TestCase):
+    def test_event_line_shape_matches_events_log(self):
+        now = datetime.datetime(2026, 12, 11, 15, 1, 2)
+        line = watch.format_event_line(now, "NEWMSG", "#채널", "첫 줄\n둘째 줄")
+        self.assertEqual(line, "12-11 15:01:02 NEWMSG[#채널] 첫 줄 둘째 줄")
+        self.assertNotIn("\n", line)
+
+    def test_long_text_is_cut(self):
+        self.assertEqual(len(watch.one_line("가" * 999)), watch.EVENT_TEXT_LIMIT)
+
+
+class StateFileTest(unittest.TestCase):
+    def test_roundtrip_and_missing_or_broken_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "s" / "state.json"
+            self.assertEqual(watch.load_state(path), {})
+            watch.save_state(path, {"k": 3})
+            self.assertEqual(watch.load_state(path), {"k": 3})
+            path.write_text("{깨짐", encoding="utf-8")
+            self.assertEqual(watch.load_state(path), {})
+
+
+class FailureIsolationTest(unittest.TestCase):
+    def test_failing_source_does_not_block_others_and_alerts_once(self):
+        config = {"failure_alert_after": 2, "sources": [COMMENT_SOURCE, CHANNEL_SOURCE]}
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"COWORK_STATE_DIR": directory}):
+            state = {watch.source_key(CHANNEL_SOURCE): 1}
+            streaks = {}
+            path = pathlib.Path(directory) / "state.json"
+            with mock.patch.object(watch, "fetch_issue_comments", side_effect=RuntimeError("실패")), \
+                    mock.patch.object(watch, "fetch_channel_messages", return_value=[message(2)]):
+                for _ in range(3):
+                    statuses = watch.poll_all(config, state, streaks, False, path)
+            events = (pathlib.Path(directory) / "events.log").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(sum("WATCHFAIL[#262]" in line for line in events), 1)
+            self.assertEqual(sum("NEWMSG" in line for line in events), 1)
+            self.assertIn("조회 실패", statuses["#262"])
+            self.assertEqual(json.loads(path.read_text())[watch.source_key(CHANNEL_SOURCE)], 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

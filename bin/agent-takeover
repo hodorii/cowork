@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# 교체 인수: 새 세션이 옛 팬을 넘겨받을 때 확인·기록·알림·정리를 한 번에 한다.
+# usage: agent-takeover [--dry-run] <내 이름> <옛 팬 id 또는 이름>
+#   설정(AGENT_OPS_CONFIG)의 roles.<내 이름>: required_services, report_path, title(선택). 공통: worklog_dir, notify_command(선택).
+#   --dry-run  확인만 하고 기록·알림 전송·팬 닫기는 하지 않는다(무엇을 할지 출력).
+# 일지 블록이 없으면 옛 팬을 닫지 않고 알린다(종료 코드 3).
+set -uo pipefail
+
+ops_config="${AGENT_OPS_CONFIG:?AGENT_OPS_CONFIG 환경변수에 운영 설정 파일 경로를 지정한다}"
+repo_root="$(jq -r '.repo_root // "."' "$ops_config")"
+absolute_path() { [[ "$1" = /* ]] && echo "$1" || echo "$repo_root/$1"; }
+
+is_dry_run=0
+if [ "${1:-}" = "--dry-run" ]; then is_dry_run=1; shift; fi
+my_name="${1:?usage: agent-takeover [--dry-run] <내 이름> <옛 팬 id 또는 이름>}"
+old_pane_ref="${2:?usage: agent-takeover [--dry-run] <내 이름> <옛 팬 id 또는 이름>}"
+
+role_value() { jq -r --arg name "$my_name" ".roles[\$name].$1 // empty" "$ops_config"; }
+[ -n "$(role_value report_path)" ] || { echo "설정 roles.$my_name.report_path 가 없다" >&2; exit 2; }
+progress_report="$(absolute_path "$(role_value report_path)")"
+worklog_dir="$(absolute_path "$(jq -r .worklog_dir "$ops_config")")"
+mapfile -t required_services < <(jq -r --arg name "$my_name" '.roles[$name].required_services // [] | .[]' "$ops_config")
+mapfile -t notify_command < <(jq -r '.notify_command // [] | .[]' "$ops_config")
+for index in "${!notify_command[@]}"; do
+  [[ "${notify_command[$index]}" == *.py ]] && notify_command[$index]="$(absolute_path "${notify_command[$index]}")"
+done
+failed_checks=0
+
+report() { printf '%s\n' "$*"; }
+fail_check() { report "FAIL $*"; failed_checks=$((failed_checks + 1)); }
+
+for service in "${required_services[@]}"; do
+  unit="$service"; [[ "$unit" == *.* ]] || unit="$service.service"
+  if [ "$(systemctl --user is-active "$unit" 2>/dev/null)" = active ]; then report "OK   서비스 $unit active"
+  else fail_check "서비스 $unit 가 active 가 아니다"; fi
+done
+
+current_name="$(herdr agent get "${HERDR_PANE_ID:-}" 2>/dev/null | jq -r '.result.agent.name // empty')"
+if [ "$current_name" = "$my_name" ]; then report "OK   내 herdr 이름 $my_name"
+else fail_check "내 herdr 이름이 $my_name 이 아니다(현재 '${current_name:-없음}') — herdr agent rename 으로 $my_name 으로 바꿔야 지시가 배달된다"; fi
+
+old_agent="$(herdr agent get "$old_pane_ref" 2>/dev/null | jq -c '.result.agent // empty')"
+old_pane_id="$(jq -r '.pane_id // empty' <<< "$old_agent")"
+old_name="$(jq -r '.name // empty' <<< "$old_agent")"
+if [ -z "$old_pane_id" ]; then fail_check "옛 팬 '$old_pane_ref' 를 찾지 못했다"; fi
+
+today_worklog="$worklog_dir/$(date +%Y%m%d).md"
+has_worklog_block=0
+if [ -n "$old_pane_id" ] && [ -f "$today_worklog" ] \
+   && grep -E '^## ' "$today_worklog" | grep -qE "(${old_pane_id}|[(, ]${old_name}[,) ])"; then has_worklog_block=1; fi
+if [ "$has_worklog_block" = 1 ]; then report "OK   옛 팬 일지 블록 있음($today_worklog)"
+elif [ -n "$old_pane_id" ]; then fail_check "옛 팬 $old_name($old_pane_id) 의 일지 블록이 오늘 일지에 없다 — 닫지 않는다"; fi
+
+stamp="$(date '+%m-%d %H:%M')"
+progress_line="- $stamp $my_name: [교체 인수] ${old_name:-$old_pane_ref}(${old_pane_id:-?}) → 새 세션(${HERDR_PANE_ID:-?})"
+if [ "$is_dry_run" = 1 ]; then report "[dry-run] 보고 파일에 덧붙임: $progress_line"
+else printf '%s\n' "$progress_line" >> "$progress_report"; report "OK   보고 기록"; fi
+
+if [ "${#notify_command[@]}" -gt 0 ]; then
+  if [ "$is_dry_run" = 1 ]; then report "[dry-run] 알림 전송: $my_name 교체 인수"
+  else
+    message_file="$(mktemp)"; printf '%s 교체 인수 (%s)\n' "$my_name" "$stamp" > "$message_file"
+    "${notify_command[@]}" "$message_file" > /dev/null && report "OK   알림 전송" || fail_check "알림 전송 실패"
+    rm -f "$message_file"
+  fi
+fi
+
+if [ "$has_worklog_block" = 1 ] && [ -n "$old_pane_id" ]; then
+  if [ "$is_dry_run" = 1 ]; then report "[dry-run] herdr pane close $old_pane_id"
+  else herdr pane close "$old_pane_id" > /dev/null && report "OK   옛 팬 $old_pane_id 닫음" || fail_check "옛 팬 닫기 실패"; fi
+elif [ -n "$old_pane_id" ] && [ "$is_dry_run" = 0 ]; then
+  printf '%s\n' "- $stamp $my_name: [인수 알림] 옛 팬 ${old_name}(${old_pane_id}) 일지 블록 없음 — 닫지 않음, 쓰게 하거나 대신 기록 필요" >> "$progress_report"
+fi
+
+[ "$has_worklog_block" = 0 ] && [ -n "$old_pane_id" ] && exit 3
+[ "$failed_checks" -eq 0 ] || exit 1
