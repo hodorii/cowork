@@ -43,6 +43,23 @@ class WaitingTest(unittest.TestCase):
             self.assertEqual(state.read_waiting(path)[-1], "줄 바꿈")
 
 
+class WatchLinesTest(unittest.TestCase):
+    def test_current_sources_listed_with_close_condition_and_common_hidden(self):
+        import json
+        with tempfile.TemporaryDirectory() as directory:
+            watch = pathlib.Path(directory) / "w.json"
+            watch.write_text(json.dumps({"sources": [
+                {"layer": "common", "label": "#공통"},
+                {"layer": "current", "label": "#262", "reason": "고도화", "added": "12-01", "close_when": "승인 끝"},
+                {"layer": "current", "label": "DM", "enabled": False}]}), encoding="utf-8")
+            lines = handoff.current_watch_lines({"repo_root": pathlib.Path(directory), "event_watch_config": "w.json"})
+            text = "\n".join(lines)
+            self.assertIn("#262 — 고도화 (추가 12-01, 닫는 조건: 승인 끝)", text)
+            self.assertIn("DM", text)
+            self.assertIn("[꺼짐]", text)
+            self.assertNotIn("#공통", text)
+
+
 class HandoffDocTest(unittest.TestCase):
     AGENT = {"pane_id": "w:p9", "agent_session": {}}
 

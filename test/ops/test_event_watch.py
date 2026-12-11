@@ -80,6 +80,16 @@ class StateFileTest(unittest.TestCase):
             self.assertEqual(watch.load_state(path), {})
 
 
+class DisabledSourceTest(unittest.TestCase):
+    def test_disabled_source_is_not_polled(self):
+        disabled = {**CHANNEL_SOURCE, "enabled": False}
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"COWORK_STATE_DIR": directory}), \
+                mock.patch.object(watch, "fetch_channel_messages") as fetch:
+            statuses = watch.poll_all({"sources": [disabled]}, {}, {}, False, pathlib.Path(directory) / "s.json")
+            fetch.assert_not_called()
+            self.assertEqual(statuses, {})
+
+
 class FailureIsolationTest(unittest.TestCase):
     def test_failing_source_does_not_block_others_and_alerts_once(self):
         config = {"failure_alert_after": 2, "sources": [COMMENT_SOURCE, CHANNEL_SOURCE]}

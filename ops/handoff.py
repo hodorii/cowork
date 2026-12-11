@@ -81,7 +81,7 @@ def next_handoff_path(handoff_dir: pathlib.Path, name: str, now: datetime.dateti
 
 
 def render_handoff(template: str, name: str, agent: dict, role_file: str, sections: dict[str, list[str]],
-                   agent_lines: list[str], note: str, now: datetime.datetime, suffix_mark: str) -> str:
+                   agent_lines: list[str], note: str, now: datetime.datetime, suffix_mark: str, watch_lines: list[str] | None = None) -> str:
     header, *parts = re.split(r"(?m)^(?=## )", template)
     replacements = {"<이름>": name, "<날짜+기호>": suffix_mark, "<시각>": f"{now:%H:%M}", "<N>k": f"{session_context_k(agent)}k",
                     "<ROLE 파일 경로>": role_file, "<팬 id>": agent["pane_id"], "<내 이름>": name}
@@ -94,6 +94,8 @@ def render_handoff(template: str, name: str, agent: dict, role_file: str, sectio
         if key:
             lines = sections[key] or ["없음"]
             out += [title] + [f"- {line}" for line in lines] + [""]
+        elif title.startswith("## current 감시"):
+            out += [title] + (watch_lines or ["- current 소스 없음"]) + [""]
         elif title.startswith("## 총괄 팬"):
             out += [title] + (agent_lines or ["없음"]) + [""]
         else:
@@ -106,6 +108,17 @@ def render_handoff(template: str, name: str, agent: dict, role_file: str, sectio
 def agent_lines_for(config: dict, name: str) -> list[str]:
     names = set(config.get("token_check", {}).get("targets", [])) - {name}
     return [f"- {agent['name']} {agent['pane_id']} ({agent.get('agent_status')})" for agent in herdr_io.list_agents() if agent.get("name") in names]
+
+
+def current_watch_lines(config: dict) -> list[str]:
+    """감시 설정의 current 층 소스를 인계서에 옮긴다. 점검은 새 세션이 한다(닫는 조건 지난 것 빼기, 새 일 넣기)."""
+    if "event_watch_config" not in config:
+        return []
+    watch_config = json.loads(resolve_path(config, config["event_watch_config"]).read_text(encoding="utf-8"))
+    lines = [f"- {source['label']} — {source.get('reason', '이유 없음')} (추가 {source.get('added', '?')}, 닫는 조건: {source.get('close_when', '없음')})"
+             + ("" if source.get("enabled", True) else " [꺼짐]")
+             for source in watch_config["sources"] if source.get("layer") == "current"]
+    return lines + ["- 점검: 닫는 조건이 지난 것은 설정에서 빼고, 새 일에 맞는 것을 넣는다(common 은 건드리지 않는다)."]
 
 
 def pane_id_from(result) -> str:
@@ -170,7 +183,7 @@ def main() -> int:
     handoff_path = next_handoff_path(resolve_path(config, role["handoff_dir"]), name, now)
     role_file = str(resolve_path(config, role["role_file"]))
     text = render_handoff(template_path.read_text(encoding="utf-8"), name, me, role_file, sections, agent_lines_for(config, name),
-                          arguments.note, now, handoff_path.stem.rsplit("-", 1)[-1])
+                          arguments.note, now, handoff_path.stem.rsplit("-", 1)[-1], current_watch_lines(config))
     takeover = f"AGENT_OPS_CONFIG={config_path} {COWORK_HOME}/bin/agent-takeover {name} {name}-old"
     first_instruction = f"{role_file} 를 읽고, 인계서 {handoff_path} 를 읽고, 그대로 이어받는다. 마지막 단계로 `{takeover}` 를 실행한다."
     if is_dry_run:
