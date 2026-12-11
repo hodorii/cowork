@@ -116,7 +116,10 @@ def current_watch_lines(config: dict, name: str = "") -> list[str]:
     """감시 설정에서 이 총괄이 owner 인 소스를 인계서에 옮긴다(owner 없는 소스는 pm 몫). 점검은 새 세션이 한다(닫는 조건 지난 것 빼기, 새 일 넣기)."""
     if "event_watch_config" not in config:
         return []
-    watch_config = json.loads(resolve_path(config, config["event_watch_config"]).read_text(encoding="utf-8"))
+    try:
+        watch_config = json.loads(resolve_path(config, config["event_watch_config"]).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [f"- 감시 설정을 읽지 못함({config['event_watch_config']}) — 직접 확인한다"]
     lines = [f"- {source['label']} — {source.get('reason', '이유 없음')} (추가 {source.get('added', '?')}, 닫는 조건: {source.get('close_when', '없음')})"
              + ("" if source.get("enabled", True) else " [꺼짐]")
              for source in watch_config["sources"] if source.get("owner", config.get("default_watch_owner", "pm")) == name]

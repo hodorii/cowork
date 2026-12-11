@@ -135,6 +135,26 @@ class StallAlertTest(unittest.TestCase):
             self.assertIn("DELIVERSTALL[pm]", alerts[0])
             self.assertIn("DELIVERSTALL[pm]", (pathlib.Path(directory) / "events.log").read_text(encoding="utf-8"))
 
+    def test_working_hold_does_not_alert_until_long_limit(self):
+        alerts = []
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"COWORK_STATE_DIR": directory}), \
+                mock.patch.object(deliver, "NOTIFY", alerts.append), \
+                mock.patch.object(deliver, "read_new_event_lines", return_value=["12-11 10:00:00 BLOCKED[x] 승인 대기"]), \
+                mock.patch.object(deliver.herdr_io, "agent_info", return_value=None), \
+                mock.patch.object(deliver.herdr_io, "delivery_blocker", return_value="상태 working"):
+            deliver.deliver_once("pm", {}, False, 1000.0)
+            deliver.deliver_once("pm", {}, False, 1000.0 + 3600)
+            self.assertEqual(alerts, [])
+            deliver.deliver_once("pm", {}, False, 1000.0 + deliver.STALL_SECONDS_WORKING + 1)
+            self.assertEqual(len(alerts), 1)
+
+    def test_other_owners_external_events_are_excluded(self):
+        pattern = deliver.exclude_pattern({"exclude_regex": r"DISCORD\[대기\]", "_other_owners": ["review-adv-lead", "review-ncp-lead"]})
+        spool = {"pending": [], "delivered": [], "last_delivery": 0, "state_seen": {}}
+        lines = ["12-11 10:00:00 NEWCOMMENT[review-adv-lead] #262 글", "12-11 10:00:01 NEWMSG[#채널] 주인 없는 글", "12-11 10:00:02 NEWMSG[pm] #DM 글"]
+        deliver.merge_into_spool(spool, lines, 1.0, pattern)
+        self.assertEqual(spool["pending"], lines[1:])
+
     def test_long_line_is_never_cut_inline(self):
         with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"COWORK_STATE_DIR": directory}):
             line = "12-11 10:00:00 ATTN[pm] " + "가" * 400 + " 배포 승인"

@@ -146,6 +146,7 @@ def poll_all(config: dict, state: dict, failure_streaks: dict, is_dry_run: bool,
     statuses = {}
     for source in config["sources"]:
         if source.get("enabled") is False:
+            state.pop(source_key(source), None)  # 다시 켤 때 그동안의 글이 한꺼번에 사건이 되지 않게 기준선을 새로 잡는다
             continue
         key = source_key(source)
 

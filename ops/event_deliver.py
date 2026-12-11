@@ -33,6 +33,7 @@ INLINE_LINE_LIMIT = 300
 STATE_LINE_DEDUP_SECONDS = 1800
 STALL_SECONDS_URGENT = 600
 STALL_SECONDS_OTHER = 3600
+STALL_SECONDS_WORKING = 3 * 3600
 READ_FAILURE_ALERT_AFTER = 5
 DELIVERIES_KEEP_SECONDS = 3 * 24 * 3600
 DEFAULT_INLINE_LIMIT = 15
@@ -52,13 +53,13 @@ def load_spool(name: str, is_dry_run: bool = False) -> dict:
     try:
         spool = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {"pending": [], "delivered": [], "last_delivery": 0, "state_seen": {}, "pending_since": 0, "stall_alerted": False}
+        return {"pending": [], "delivered": [], "last_delivery": 0, "state_seen": {}, "pending_since": 0, "blocked_since": 0, "stall_alerted": False}
     except json.JSONDecodeError as error:
         if is_dry_run:
             raise RuntimeError(f"보관함이 손상됐다({path.name}): {error}") from error
         path.rename(path.with_name(f"{path.name}.corrupt-{int(time.time())}"))
         raise RuntimeError(f"보관함이 손상돼 옮겨 두었다({path.name}.corrupt-*): {error}") from error
-    for key, default in (("state_seen", {}), ("pending_since", 0), ("stall_alerted", False)):
+    for key, default in (("state_seen", {}), ("pending_since", 0), ("blocked_since", 0), ("stall_alerted", False)):
         spool.setdefault(key, default)
     return spool
 
@@ -172,6 +173,15 @@ def deliver_once(name: str, settings: dict, is_dry_run: bool, now_seconds: float
         return _deliver_locked(name, settings, False, now_seconds)
 
 
+def exclude_pattern(settings: dict) -> str:
+    """설정의 exclude_regex 와, 다른 총괄(owner)에게 태그된 외부 글(NEWMSG·NEWCOMMENT)을 합친 제외 패턴. 같은 요청을 두 팬이 처리하지 않게 한다."""
+    parts = [settings.get("exclude_regex", "")]
+    others = [re.escape(owner) for owner in settings.get("_other_owners", [])]
+    if others:
+        parts.append(rf"^\S+ \S+ (?:NEWMSG|NEWCOMMENT)\[(?:{'|'.join(others)})\]")
+    return "|".join(part for part in parts if part)
+
+
 def raise_alert(kind: str, name: str, text: str) -> None:
     """사건 파일에 한 줄 남기고 notify_command 로도 알린다(조용한 정체를 막는다)."""
     append_event(f"{datetime.datetime.now():%m-%d %H:%M:%S} {kind}[{name}] {text}")
@@ -180,26 +190,36 @@ def raise_alert(kind: str, name: str, text: str) -> None:
 
 
 def check_stall(name: str, spool: dict, settings: dict, now_seconds: float, reason: str) -> None:
+    """일하는 중(working)은 정상이라 긴 상한을 따로 두고, 그 밖의 이유(대상 없음·입력칸·인계 중·거부)는 짧게 본다."""
     if not spool["pending"] or spool["stall_alerted"] or not spool["pending_since"]:
         return
-    has_urgent = any(event_kind(line) in settings.get("urgent_kinds", DEFAULT_URGENT_KINDS) for line in spool["pending"])
-    limit = settings.get("stall_seconds_urgent", STALL_SECONDS_URGENT) if has_urgent else settings.get("stall_seconds_other", STALL_SECONDS_OTHER)
-    if now_seconds - spool["pending_since"] >= limit:
+    is_working = reason.startswith("상태 working")
+    if is_working:
+        limit, since = settings.get("stall_seconds_working", STALL_SECONDS_WORKING), spool["pending_since"]
+    else:
+        has_urgent = any(event_kind(line) in settings.get("urgent_kinds", DEFAULT_URGENT_KINDS) for line in spool["pending"])
+        limit = settings.get("stall_seconds_urgent", STALL_SECONDS_URGENT) if has_urgent else settings.get("stall_seconds_other", STALL_SECONDS_OTHER)
+        since = spool["blocked_since"]
+    if since and now_seconds - since >= limit:
         spool["stall_alerted"] = True
-        raise_alert("DELIVERSTALL", name, f"사건 {len(spool['pending'])}건이 {int((now_seconds - spool['pending_since']) // 60)}분째 배달되지 않았다({reason}) — 대상 팬 확인")
+        raise_alert("DELIVERSTALL", name, f"사건 {len(spool['pending'])}건이 {int((now_seconds - since) // 60)}분째 배달되지 않았다({reason}) — 대상 팬 확인")
 
 
 def _deliver_locked(name: str, settings: dict, is_dry_run: bool, now_seconds: float) -> str:
     spool = load_spool(name, is_dry_run)
     if not is_dry_run:
         touch_reader_position(name, only_create=True)
-        merge_into_spool(spool, read_new_event_lines(name, settings.get("filter", ".")), now_seconds, settings.get("exclude_regex", ""))
+        merge_into_spool(spool, read_new_event_lines(name, settings.get("filter", ".")), now_seconds, exclude_pattern(settings))
         if spool["pending"] and not spool["pending_since"]:
             spool["pending_since"] = now_seconds
         remove_old_deliveries(now_seconds)
 
     def hold(message: str, reason: str) -> str:
         if not is_dry_run:
+            if reason.startswith(("상태 working", "최소 간격")):
+                spool["blocked_since"] = 0
+            elif not spool["blocked_since"]:
+                spool["blocked_since"] = now_seconds
             check_stall(name, spool, settings, now_seconds, reason)
             save_spool(name, spool)
         return message
@@ -207,7 +227,7 @@ def _deliver_locked(name: str, settings: dict, is_dry_run: bool, now_seconds: fl
     if not spool["pending"]:
         if not is_dry_run:
             touch_reader_position(name)
-            spool["pending_since"], spool["stall_alerted"] = 0, False
+            spool["pending_since"], spool["blocked_since"], spool["stall_alerted"] = 0, 0, False
             save_spool(name, spool)
         return "배달할 사건 없음"
     if now_seconds - spool["last_delivery"] < settings.get("min_interval_seconds", 60):
@@ -229,7 +249,7 @@ def _deliver_locked(name: str, settings: dict, is_dry_run: bool, now_seconds: fl
     if not herdr_io.send_prompt(name, prompt):
         return hold("배달 실패(prompt 거부) — 다음 주기에 다시", "prompt 거부")
     spool["delivered"] = (spool["delivered"] + [line for line in lines if TIMESTAMPED.match(line)])[-DELIVERED_KEEP:]
-    spool["pending"], spool["last_delivery"], spool["pending_since"], spool["stall_alerted"] = [], now_seconds, 0, False
+    spool["pending"], spool["last_delivery"], spool["pending_since"], spool["blocked_since"], spool["stall_alerted"] = [], now_seconds, 0, 0, False
     save_spool(name, spool)
     touch_reader_position(name)
     return f"배달 {len(lines)}건"
@@ -260,6 +280,7 @@ def main() -> int:
     global NOTIFY
     NOTIFY = lambda text: notify(config, text)  # noqa: E731
     targets = delivery_targets(config)
+    targets = {name: {**settings, "_other_owners": [other for other in config["roles"] if other != name]} for name, settings in targets.items()}
     if not targets:
         sys.exit("설정 roles.<이름>.event_delivery 가 없다")
     last_messages: dict[str, str] = {}
