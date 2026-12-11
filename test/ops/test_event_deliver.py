@@ -167,9 +167,12 @@ class StallAlertTest(unittest.TestCase):
     def test_other_owners_external_events_are_excluded(self):
         pattern = deliver.exclude_pattern({"exclude_regex": r"DISCORD\[대기\]", "_other_owners": ["review-adv-lead", "review-ncp-lead"]})
         spool = {"pending": [], "delivered": [], "last_delivery": 0, "state_seen": {}}
-        lines = ["12-11 10:00:00 NEWCOMMENT[review-adv-lead] #262 글", "12-11 10:00:01 NEWMSG[#채널] 주인 없는 글", "12-11 10:00:02 NEWMSG[pm] #DM 글"]
+        lines = ["12-11 10:00:00 NEWCOMMENT[review-adv-lead] #262 글", "12-11 10:00:01 NEWMSG[#채널] 주인 없는 글", "12-11 10:00:02 NEWMSG[pm] #DM 글",
+                 "12-11 10:00:03 NEWTHREAD[review-ncp-lead] 포럼 새 글", "12-11 10:00:04 NEWREPLY[review-ncp-lead] 포럼 댓글"]
         deliver.merge_into_spool(spool, lines, 1.0, pattern)
-        self.assertEqual(spool["pending"], lines[1:])
+        self.assertEqual(spool["pending"], lines[1:3])
+        for kind in ("NEWTHREAD", "NEWREPLY", "NEWMSG", "NEWCOMMENT"):
+            self.assertIn(kind, deliver.EXTERNAL_INPUT_NOTICE)
 
     def test_long_line_is_never_cut_inline(self):
         with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"COWORK_STATE_DIR": directory}):

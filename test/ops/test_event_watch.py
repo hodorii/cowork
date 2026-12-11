@@ -125,6 +125,14 @@ class SharedKeyTest(unittest.TestCase):
         self.assertEqual(self.run_cycle("on-first"), 2)
 
 
+class ForumDryRunTest(unittest.TestCase):
+    def test_dry_run_does_not_run_the_forum_tool(self):
+        source = {"type": "forum_report", "label": "포럼", "command": ["x"], "state_dir": "/tmp/forum-dry"}
+        with mock.patch.object(watch.subprocess, "run") as run:
+            self.assertIn("dry-run", watch.poll_source(source, {}, lambda *a: None, lambda: None, True))
+            run.assert_not_called()
+
+
 class DisabledSourceTest(unittest.TestCase):
     def test_disabled_source_is_not_polled(self):
         disabled = {**CHANNEL_SOURCE, "enabled": False}

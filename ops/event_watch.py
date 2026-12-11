@@ -117,12 +117,14 @@ def forum_events(report: dict) -> list[tuple[str, str]]:
             latest = messages[-1] if kind == "NEWREPLY" and messages else (messages[0] if messages else {})
             tags = f" [{', '.join(thread['tags'])}]" if thread.get("tags") else ""
             body = f" — {latest.get('author', '?')}: {one_line(latest.get('content'), 160)}" if latest else ""
-            events.append((kind, f"{thread['name']}{tags}{body}"))
+            events.append((kind, f"{thread.get('name', '?')}{tags}{body}"))
     return events
 
 
-def poll_forum(source: dict, emit) -> str:
+def poll_forum(source: dict, emit, is_dry_run: bool = False) -> str:
     """기존 포럼 점검 도구(command, 보고 JSON 을 stdout 으로)를 이 소스 전용 상태 폴더로 돌린다. 도구가 상태를 스스로 관리한다."""
+    if is_dry_run:
+        return "dry-run: 포럼 도구는 실행하면 상태를 바꿔 실제 사건을 잃게 하므로 건너뜀"
     state_dir = pathlib.Path(source.get("state_dir", f"~/.cache/agent-event-watch/forum-{source['label']}")).expanduser()
     state_dir.mkdir(parents=True, exist_ok=True)
     environment = {**os.environ, "CODYSSEY_FORUM_STATE_DIR": str(state_dir)}
@@ -139,10 +141,10 @@ def poll_forum(source: dict, emit) -> str:
     return f"새 {len(events)}건" if events else "새 항목 없음"
 
 
-def poll_source(source: dict, state: dict, emit, commit) -> str:
+def poll_source(source: dict, state: dict, emit, commit, is_dry_run: bool = False) -> str:
     """새 항목을 emit 하고 상태를 갱신한다. 상태 문자열(기준선·새 N건·없음)을 돌려준다."""
     if source["type"] == "forum_report":
-        return poll_forum(source, emit)
+        return poll_forum(source, emit, is_dry_run)
     key = source_key(source)
     last_id = state.get(key)
     if source["type"] == "github_issue_comments":
@@ -198,7 +200,7 @@ def poll_all(config: dict, state: dict, failure_streaks: dict, is_dry_run: bool,
                 save_state(state_path, state)
 
         try:
-            statuses[source["label"]] = poll_source(source, state, emit, commit)
+            statuses[source["label"]] = poll_source(source, state, emit, commit, is_dry_run)
             failure_streaks[key] = 0
         except Exception as error:  # noqa: BLE001 - 한 소스의 실패가 나머지 감시를 막지 않는다
             failure_streaks[key] = failure_streaks.get(key, 0) + 1

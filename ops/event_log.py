@@ -6,6 +6,7 @@ import os
 import pathlib
 import re
 
+EXTERNAL_KINDS = ("NEWMSG", "NEWCOMMENT", "NEWTHREAD", "NEWREPLY")  # 바깥 사람이 쓴 글이 담기는 사건 종류
 _LINE_BREAKERS = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 
 
