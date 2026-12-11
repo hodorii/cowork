@@ -80,6 +80,74 @@ class StateFileTest(unittest.TestCase):
             self.assertEqual(watch.load_state(path), {})
 
 
+class OwnerRoutingTest(unittest.TestCase):
+    def test_owner_becomes_event_tag_and_label_moves_into_text(self):
+        emitted = []
+        source = {**CHANNEL_SOURCE, "owner": "review-ncp-lead"}
+        with mock.patch.object(watch, "fetch_channel_messages", return_value=[message(2)]):
+            watch.poll_source(source, {watch.source_key(source): 1}, lambda *a: emitted.append(a), lambda: None)
+        self.assertEqual(emitted[0][:2], ("NEWMSG", "review-ncp-lead"))
+        self.assertTrue(emitted[0][2].startswith("#채널 "))
+
+    def test_intake_owner_line_carries_handoff_owner(self):
+        emitted = []
+        source = {**CHANNEL_SOURCE, "owner": "intake", "handoff_owner": "review-ncp-lead"}
+        with mock.patch.object(watch, "fetch_channel_messages", return_value=[message(2)]):
+            watch.poll_source(source, {watch.source_key(source): 1}, lambda *a: emitted.append(a), lambda: None)
+        self.assertEqual(emitted[0][1], "intake")
+        self.assertTrue(emitted[0][2].startswith("#채널 (넘길 곳 review-ncp-lead) "))
+
+
+class ReportFilesTest(unittest.TestCase):
+    def test_baseline_then_new_file_emits_name_only_with_owner_and_handoff(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = pathlib.Path(directory)
+            (folder / "a-접수보고.md").write_text("고객 원문 같은 본문 NOSECRET", encoding="utf-8")
+            source = {"type": "report_files", "label": "포럼", "dir": directory, "glob": "*-접수보고*.md", "owner": "intake", "handoff_owner": "review-ncp-lead"}
+            state, emitted = {}, []
+            self.assertIn("기준선 1", watch.poll_source(source, state, lambda *a: emitted.append(a), lambda: None))
+            (folder / "b-접수보고.md").write_text("본문 NOSECRET", encoding="utf-8")
+            (folder / "c-다른.md").write_text("x", encoding="utf-8")
+            self.assertIn("새 1건", watch.poll_source(source, state, lambda *a: emitted.append(a), lambda: None))
+            self.assertEqual(len(emitted), 1)
+            self.assertEqual(emitted[0][:2], ("NEWREPORT", "intake"))
+            self.assertIn("(넘길 곳 review-ncp-lead) b-접수보고.md", emitted[0][2])
+            self.assertNotIn("NOSECRET", emitted[0][2])
+
+
+class ReportFolderMissingTest(unittest.TestCase):
+    def test_missing_folder_raises_and_keeps_state(self):
+        source = {"type": "report_files", "label": "포럼", "dir": "/tmp/없는-보고서-폴더-xyz"}
+        state = {watch.source_key(source): ["a.md", "b.md"]}
+        with self.assertRaises(FileNotFoundError):
+            watch.poll_source(source, state, lambda *a: None, lambda: None)
+        self.assertEqual(state[watch.source_key(source)], ["a.md", "b.md"])
+
+
+class SharedKeyTest(unittest.TestCase):
+    def run_cycle(self, sources):
+        old, new = {**CHANNEL_SOURCE, "enabled": False}, CHANNEL_SOURCE
+        state = {watch.source_key(CHANNEL_SOURCE): 1}
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"COWORK_STATE_DIR": directory}), \
+                mock.patch.object(watch, "fetch_channel_messages", return_value=[message(2), message(3)]):
+            watch.poll_all({"sources": [old, new] if sources == "off-first" else [new, old]}, state, {}, False, pathlib.Path(directory) / "s.json")
+            return (pathlib.Path(directory) / "events.log").read_text(encoding="utf-8").count("NEWMSG")
+
+    def test_disabled_twin_does_not_erase_enabled_baseline(self):
+        self.assertEqual(self.run_cycle("off-first"), 2)
+        self.assertEqual(self.run_cycle("on-first"), 2)
+
+
+class DisabledSourceTest(unittest.TestCase):
+    def test_disabled_source_is_not_polled(self):
+        disabled = {**CHANNEL_SOURCE, "enabled": False}
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"COWORK_STATE_DIR": directory}), \
+                mock.patch.object(watch, "fetch_channel_messages") as fetch:
+            statuses = watch.poll_all({"sources": [disabled]}, {}, {}, False, pathlib.Path(directory) / "s.json")
+            fetch.assert_not_called()
+            self.assertEqual(statuses, {})
+
+
 class FailureIsolationTest(unittest.TestCase):
     def test_failing_source_does_not_block_others_and_alerts_once(self):
         config = {"failure_alert_after": 2, "sources": [COMMENT_SOURCE, CHANNEL_SOURCE]}

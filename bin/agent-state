@@ -1,0 +1,3 @@
+#!/bin/sh
+# agent-state: ops/handoff_state.py 실행 래퍼(설정은 AGENT_OPS_CONFIG)
+exec python3 "$(CDPATH= cd -- "$(dirname -- "$(readlink -f "$0")")/.." && pwd)/ops/handoff_state.py" "$@"

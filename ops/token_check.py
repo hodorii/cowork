@@ -15,6 +15,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import herdr_io  # noqa: E402
 import token_check_lib as lib  # noqa: E402
 from agent_ops_config import load_config, resolve_path  # noqa: E402
 
@@ -25,6 +26,7 @@ LOG_PATH = resolve_path(CONFIG, SETTINGS["log"])
 NOTIFY_COMMAND = [str(resolve_path(CONFIG, part)) if part.endswith(".py") else part for part in CONFIG["notify_command"]]
 TARGET_NAMES = tuple(SETTINGS["targets"])
 ALERT_NAME = SETTINGS["alert_agent"]
+HANDOVER_TOKENS_BY_AGENT = SETTINGS.get("handover_tokens_by_agent", {})
 
 
 def run(command: list[str]) -> str:
@@ -69,7 +71,8 @@ def top_processes_by_rss(count: int = 5) -> list[str]:
 def send_prompt(agent_name: str, message: str, is_dry_run: bool) -> str:
     if is_dry_run:
         return f"[dry-run] herdr agent prompt {agent_name} \"{message}\""
-    run(["herdr", "agent", "prompt", agent_name, message])
+    if not herdr_io.send_prompt(agent_name, message):
+        return f"전송 실패→{agent_name}"
     return f"보냄→{agent_name}"
 
 
@@ -84,19 +87,21 @@ def check_tokens(is_dry_run: bool, now: datetime.datetime) -> tuple[list[str], l
         usage = measure(agent, now)
         context_k = "?" if usage["context_tokens"] is None else f"{usage['context_tokens'] // 1000}k"
         idle = "-" if usage["idle_minutes"] is None else f"{usage['idle_minutes']}m"
+        pane_text = run(["herdr", "pane", "read", agent["pane_id"], "--ansi"])
         if name == ALERT_NAME:
-            action = lib.judge_alert_agent(usage["context_tokens"], usage["status"], usage["idle_minutes"])
+            action = lib.judge_alert_agent(usage["context_tokens"], usage["status"], usage["idle_minutes"], HANDOVER_TOKENS_BY_AGENT.get(name))
         else:
-            pane_text = run(["herdr", "pane", "read", agent["pane_id"], "--ansi"])
             action = lib.judge_agent(
                 usage["context_tokens"], usage["status"], usage["idle_minutes"],
-                usage["last_user_text"], lib.has_real_typed_input(pane_text),
+                usage["last_user_text"], herdr_io.input_box_has_text(pane_text), HANDOVER_TOKENS_BY_AGENT.get(name),
             )
+        if action and (herdr_io.is_handoff_in_progress(name) or (name == ALERT_NAME and herdr_io.input_box_has_text(pane_text))):
+            action = None
         note = action or ("휴지·새 세션 필요(전송 안 함)" if lib.needs_fresh_session(
             usage["context_tokens"], usage["status"], usage["idle_minutes"]) else "정상")
         log_parts.append(f"{name} {context_k} {usage['status']} 휴지{idle} → {note}")
         if action:
-            message = f"토큰 점검(자동): 문맥 {context_k}·{usage['status']} — 정본 기준대로 {action}"
+            message = f"토큰 점검(자동): 문맥 {context_k}·{usage['status']} — 정본 기준대로 {action} (인계는 agent-handoff {name})"
             actions.append(send_prompt(name, message, is_dry_run))
     return log_parts, actions
 
@@ -115,7 +120,7 @@ def check_memory(is_dry_run: bool) -> tuple[str, list[str]]:
         body_file.write(body)
     run([*NOTIFY_COMMAND, body_file.name])
     pathlib.Path(body_file.name).unlink(missing_ok=True)
-    run(["herdr", "agent", "prompt", ALERT_NAME, f"메모리 경보(자동): {summary} — 알림 전송함, 하위 팬 닫기는 판단 필요"])
+    herdr_io.send_prompt(ALERT_NAME, f"메모리 경보(자동): {summary} — 알림 전송함, 하위 팬 닫기는 판단 필요")
     return summary, [f"메모리 경보 전송(알림+{ALERT_NAME})"]
 
 

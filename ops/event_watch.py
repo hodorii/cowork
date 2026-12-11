@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""외부 감시 통합: 설정의 소스(이슈 댓글·디스코드 채널)의 새 항목을 cowork 사건 파일(events.log)에 한 줄씩 적는다.
+"""외부 감시 통합: 설정의 소스(이슈 댓글·디스코드 채널·접수 보고서 폴더)의 새 항목을 cowork 사건 파일(events.log)에 한 줄씩 적는다.
+
+소스마다 owner(사건을 받는 팬, 예: 접수 전담 intake)와 handoff_owner(넘길 담당 총괄)를 두면 사건 줄이 `KIND[<owner>] <라벨> (넘길 곳 <handoff_owner>) 본문` 이 되어 그 총괄의 agent-events 필터(`\\[<owner>\\]`)와 배달기가 받는다.
+owner 가 없으면 `KIND[<라벨>] 본문`. 소스에는 reason·added·close_when 을 적어 인계 때 점검한다. `"enabled": false` 는 건너뛴다(권한·확정 대기 중인 것).
 
 감시받는 에이전트는 `agent-events <이름> --merged` 하나만 걸면 된다. 소스 설정: 운영 설정의 event_watch_config.
 마지막으로 본 id 는 상태 파일에 두어 재시작해도 중복·누락이 없다(첫 실행은 기준선만 잡는다).
@@ -23,14 +26,13 @@ import urllib.request
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from agent_ops_config import load_config, resolve_path  # noqa: E402
-from event_log import append_event  # noqa: E402
+from event_log import append_event, sanitize_line  # noqa: E402
 
 EVENT_TEXT_LIMIT = 260
 DISCORD_PAGE_SIZE = 50
 DISCORD_TOKEN_COMMAND: list[str] = []
 DISCORD_TOKEN_CWD: str | None = None
 KST = datetime.timezone(datetime.timedelta(hours=9))
-_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]+")
 
 
 def watch_state_path(watch_config: dict) -> pathlib.Path:
@@ -41,11 +43,13 @@ def watch_state_path(watch_config: dict) -> pathlib.Path:
 def source_key(source: dict) -> str:
     if source["type"] == "github_issue_comments":
         return f"comments:{source['repo']}#{source['issue']}"
+    if source["type"] == "report_files":
+        return f"reports:{source['dir']}:{source.get('glob', '*.md')}"
     return f"discord:{source['channel_id']}"
 
 
 def one_line(text: str, limit: int = EVENT_TEXT_LIMIT) -> str:
-    return _CONTROL_CHARS.sub(" ", text or "").strip()[:limit]
+    return sanitize_line(text or "").strip()[:limit]
 
 
 def format_event_line(now: datetime.datetime, kind: str, label: str, text: str) -> str:
@@ -104,9 +108,40 @@ def fetch_channel_messages(source: dict, after_id: int | None) -> list[dict]:
         cursor = max(int(message["id"]) for message in page)
 
 
-def poll_source(source: dict, state: dict, emit, commit) -> str:
+def label_with_handoff(source: dict) -> str:
+    """접수 전담(owner)이 받는 사건에 넘길 곳(handoff_owner)을 붙인다. 값의 정본은 감시 설정 한 곳이다."""
+    return f"{source['label']} (넘길 곳 {source['handoff_owner']})" if source.get("handoff_owner") else source["label"]
+
+
+def poll_report_files(source: dict, state: dict, emit) -> str:
+    """접수 보고서 폴더의 새 파일을 사건으로 낸다(NEWREPORT). 본문은 싣지 않고 파일 이름만 — 원문(고객 글)은 배달하지 않는다."""
+    key = source_key(source)
+    directory = pathlib.Path(source["dir"]).expanduser()
+    if not directory.is_dir():
+        raise FileNotFoundError(f"보고서 폴더가 없다({directory}) — 상태를 바꾸지 않는다")
+    names = sorted(path.name for path in directory.glob(source.get("glob", "*.md")))
+    seen = state.get(key)
+    state[key] = names
+    if seen is None:
+        return f"기준선 {len(names)}개"
+    seen_names = set(seen)
+    new_names = [name for name in names if name not in seen_names]
+    for name in new_names:
+        text = f"{one_line(name, 200)}"
+        if source.get("owner"):
+            emit("NEWREPORT", source["owner"], f"{label_with_handoff(source)} {text} (경로 {directory / name})")
+        else:
+            emit("NEWREPORT", source["label"], f"{text} (경로 {directory / name})")
+    return f"새 {len(new_names)}건" if new_names else "새 항목 없음"
+
+
+def poll_source(source: dict, state: dict, emit, commit, is_dry_run: bool = False) -> str:
     """새 항목을 emit 하고 상태를 갱신한다. 상태 문자열(기준선·새 N건·없음)을 돌려준다."""
     key = source_key(source)
+    if source["type"] == "report_files":
+        status = poll_report_files(source, state, emit)
+        commit()
+        return status
     last_id = state.get(key)
     if source["type"] == "github_issue_comments":
         items, kind, describe = fetch_issue_comments(source), "NEWCOMMENT", describe_comment
@@ -117,7 +152,10 @@ def poll_source(source: dict, state: dict, emit, commit) -> str:
         return f"기준선 {state[key]}"
     new_items = select_new_items(items, last_id)
     for item in new_items:
-        emit(kind, source["label"], describe(item))
+        if source.get("owner"):
+            emit(kind, source["owner"], f"{label_with_handoff(source)} {describe(item)}")
+        else:
+            emit(kind, source["label"], describe(item))
         state[key] = int(item["id"])
         commit()
     return f"새 {len(new_items)}건" if new_items else "새 항목 없음"
@@ -139,7 +177,12 @@ def save_state(path: pathlib.Path, state: dict) -> None:
 
 def poll_all(config: dict, state: dict, failure_streaks: dict, is_dry_run: bool, state_path: pathlib.Path) -> dict:
     statuses = {}
+    enabled_keys = {source_key(source) for source in config["sources"] if source.get("enabled") is not False}
     for source in config["sources"]:
+        if source.get("enabled") is False:
+            if source_key(source) not in enabled_keys:  # 같은 대상을 켜 둔 다른 항목의 기준선은 지우지 않는다
+                state.pop(source_key(source), None)  # 다시 켤 때 그동안의 글이 한꺼번에 사건이 되지 않게 기준선을 새로 잡는다
+            continue
         key = source_key(source)
 
         def emit(kind: str, label: str, text: str) -> None:
@@ -153,7 +196,7 @@ def poll_all(config: dict, state: dict, failure_streaks: dict, is_dry_run: bool,
                 save_state(state_path, state)
 
         try:
-            statuses[source["label"]] = poll_source(source, state, emit, commit)
+            statuses[source["label"]] = poll_source(source, state, emit, commit, is_dry_run)
             failure_streaks[key] = 0
         except Exception as error:  # noqa: BLE001 - 한 소스의 실패가 나머지 감시를 막지 않는다
             failure_streaks[key] = failure_streaks.get(key, 0) + 1
