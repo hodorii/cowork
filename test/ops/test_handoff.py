@@ -83,6 +83,13 @@ class HandoffDocTest(unittest.TestCase):
         self.assertFalse(handoff.has_worklog_block("## 10:00 · 일 (pm-old, w:p90)\n", "w:p9"))
         self.assertFalse(handoff.has_worklog_block("## 10:00 · 일 (pm-old, w:p3)\n", "w:p9"))
 
+    def test_worklog_block_accepts_pane_label_title_with_original_or_old_name(self):
+        title = "## 15:30~18:30 · review-doc-style — 문체 조사 (review-doc-style, 팬 wW:pJQ, 인계 261211)\n"
+        self.assertTrue(handoff.has_worklog_block(title, "wW:pJQ"))
+        self.assertTrue(handoff.has_worklog_block("## 10:00 · 일 (review-doc-style-old, 팬 wW:pJQ)\n", "wW:pJQ"))
+        self.assertFalse(handoff.has_worklog_block(title, "wW:pJ"))
+        self.assertFalse(handoff.has_worklog_block(title, "wW:pJK"))
+
 
 if __name__ == "__main__":
     unittest.main()

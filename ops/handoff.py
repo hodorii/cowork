@@ -42,9 +42,9 @@ def session_context_k(agent: dict) -> str:
 
 
 def has_worklog_block(worklog_text: str, pane_id: str) -> bool:
-    """제목 끝 괄호 목록에 이 세션의 팬 id 가 있어야 한다. 이름은 인계마다 같아(<이름>-old) 앞 세션 블록과 구분되지 않는다."""
+    """제목 끝 괄호 목록에 이 세션의 팬 id("wW:pJQ" 또는 "팬 wW:pJQ")가 있어야 한다. 이름은 인계마다 같아(<이름>-old) 앞 세션 블록과 구분되지 않는다."""
     headings = [line for line in worklog_text.splitlines() if line.startswith("## ")]
-    pattern = re.compile(rf"\((?:.*, )?{re.escape(pane_id)}(?:, .*)?\)\s*$")
+    pattern = re.compile(rf"\((?:[^()]*(?:, |팬 ))?{re.escape(pane_id)}(?:,[^()]*)?\)\s*$")
     return any(pattern.search(line) for line in headings)
 
 
