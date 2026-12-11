@@ -89,26 +89,30 @@ class OwnerRoutingTest(unittest.TestCase):
         self.assertEqual(emitted[0][:2], ("NEWMSG", "review-ncp-lead"))
         self.assertTrue(emitted[0][2].startswith("#채널 "))
 
-
-class ForumReportTest(unittest.TestCase):
-    REPORT = {"first_run": False, "new_threads": [{"name": "로그인 오류", "tags": ["🚨긴급"], "new_messages": [{"author": "고객", "content": "안 돼요\n급해요"}]}],
-              "updated_threads": [{"name": "배포 문의", "tags": [], "new_messages": [{"author": "a", "content": "첫"}, {"author": "b", "content": "최신 댓글"}]}]}
-
-    def test_events_from_report_use_first_message_for_thread_and_latest_for_reply(self):
-        events = watch.forum_events(self.REPORT)
-        self.assertEqual(events[0][0], "NEWTHREAD")
-        self.assertIn("로그인 오류 [🚨긴급] — 고객: 안 돼요 급해요", events[0][1])
-        self.assertEqual(events[1], ("NEWREPLY", "배포 문의 — b: 최신 댓글"))
-
-    def test_first_run_is_baseline_and_owner_tags_events(self):
-        source = {"type": "forum_report", "label": "포럼", "command": ["x"], "owner": "pm", "state_dir": "/tmp/forum-test-state"}
+    def test_intake_owner_line_carries_handoff_owner(self):
         emitted = []
-        for report, expected in (({"first_run": True, "all_threads": [1, 2]}, "기준선"), (self.REPORT, "새 2건")):
-            with mock.patch.object(watch.subprocess, "run", return_value=mock.Mock(stdout=json.dumps(report))):
-                status = watch.poll_forum(source, lambda *a: emitted.append(a))
-            self.assertIn(expected, status)
-        self.assertEqual(emitted[0][:2], ("NEWTHREAD", "pm"))
-        self.assertTrue(emitted[0][2].startswith("포럼 "))
+        source = {**CHANNEL_SOURCE, "owner": "intake", "handoff_owner": "review-ncp-lead"}
+        with mock.patch.object(watch, "fetch_channel_messages", return_value=[message(2)]):
+            watch.poll_source(source, {watch.source_key(source): 1}, lambda *a: emitted.append(a), lambda: None)
+        self.assertEqual(emitted[0][1], "intake")
+        self.assertTrue(emitted[0][2].startswith("#채널 (넘길 곳 review-ncp-lead) "))
+
+
+class ReportFilesTest(unittest.TestCase):
+    def test_baseline_then_new_file_emits_name_only_with_owner_and_handoff(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = pathlib.Path(directory)
+            (folder / "a-접수보고.md").write_text("고객 원문 같은 본문 NOSECRET", encoding="utf-8")
+            source = {"type": "report_files", "label": "포럼", "dir": directory, "glob": "*-접수보고*.md", "owner": "intake", "handoff_owner": "review-ncp-lead"}
+            state, emitted = {}, []
+            self.assertIn("기준선 1", watch.poll_source(source, state, lambda *a: emitted.append(a), lambda: None))
+            (folder / "b-접수보고.md").write_text("본문 NOSECRET", encoding="utf-8")
+            (folder / "c-다른.md").write_text("x", encoding="utf-8")
+            self.assertIn("새 1건", watch.poll_source(source, state, lambda *a: emitted.append(a), lambda: None))
+            self.assertEqual(len(emitted), 1)
+            self.assertEqual(emitted[0][:2], ("NEWREPORT", "intake"))
+            self.assertIn("(넘길 곳 review-ncp-lead) b-접수보고.md", emitted[0][2])
+            self.assertNotIn("NOSECRET", emitted[0][2])
 
 
 class SharedKeyTest(unittest.TestCase):
@@ -123,14 +127,6 @@ class SharedKeyTest(unittest.TestCase):
     def test_disabled_twin_does_not_erase_enabled_baseline(self):
         self.assertEqual(self.run_cycle("off-first"), 2)
         self.assertEqual(self.run_cycle("on-first"), 2)
-
-
-class ForumDryRunTest(unittest.TestCase):
-    def test_dry_run_does_not_run_the_forum_tool(self):
-        source = {"type": "forum_report", "label": "포럼", "command": ["x"], "state_dir": "/tmp/forum-dry"}
-        with mock.patch.object(watch.subprocess, "run") as run:
-            self.assertIn("dry-run", watch.poll_source(source, {}, lambda *a: None, lambda: None, True))
-            run.assert_not_called()
 
 
 class DisabledSourceTest(unittest.TestCase):

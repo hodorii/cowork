@@ -120,9 +120,9 @@ def current_watch_lines(config: dict, name: str = "") -> list[str]:
         watch_config = json.loads(resolve_path(config, config["event_watch_config"]).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return [f"- 감시 설정을 읽지 못함({config['event_watch_config']}) — 직접 확인한다"]
-    lines = [f"- {source['label']} — {source.get('reason', '이유 없음')} (추가 {source.get('added', '?')}, 닫는 조건: {source.get('close_when', '없음')})"
+    lines = [f"- {source['label']} [{'받는 팬' if source.get('owner') == name else '넘김받는 곳'}] — {source.get('reason', '이유 없음')} (추가 {source.get('added', '?')}, 닫는 조건: {source.get('close_when', '없음')})"
              + ("" if source.get("enabled", True) else " [꺼짐]")
-             for source in watch_config["sources"] if source.get("owner", config.get("default_watch_owner", "pm")) == name]
+             for source in watch_config["sources"] if name in (source.get("owner", config.get("default_watch_owner", "pm")), source.get("handoff_owner"))]
     return lines + ["- 점검: 닫는 조건이 지난 것은 설정에서 빼고, 새 일에 맞는 것을 넣는다. owner 를 넘길 소스는 새 owner 로 바꾼다. pm 의 디스코드 소통(discord-pm-watch)은 상시라 건드리지 않는다."]
 
 

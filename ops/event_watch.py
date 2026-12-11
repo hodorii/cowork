@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""외부 감시 통합: 설정의 소스(이슈 댓글·디스코드 채널)의 새 항목을 cowork 사건 파일(events.log)에 한 줄씩 적는다.
+"""외부 감시 통합: 설정의 소스(이슈 댓글·디스코드 채널·접수 보고서 폴더)의 새 항목을 cowork 사건 파일(events.log)에 한 줄씩 적는다.
 
-소스마다 owner(책임 총괄)를 두면 사건 줄이 `KIND[<owner>] <라벨> 본문` 이 되어 그 총괄의 agent-events 필터(`\\[<owner>\\]`)와 배달기가 받는다.
+소스마다 owner(사건을 받는 팬, 예: 접수 전담 intake)와 handoff_owner(넘길 담당 총괄)를 두면 사건 줄이 `KIND[<owner>] <라벨> (넘길 곳 <handoff_owner>) 본문` 이 되어 그 총괄의 agent-events 필터(`\\[<owner>\\]`)와 배달기가 받는다.
 owner 가 없으면 `KIND[<라벨>] 본문`. 소스에는 reason·added·close_when 을 적어 인계 때 점검한다. `"enabled": false` 는 건너뛴다(권한·확정 대기 중인 것).
 
 감시받는 에이전트는 `agent-events <이름> --merged` 하나만 걸면 된다. 소스 설정: 운영 설정의 event_watch_config.
@@ -43,8 +43,8 @@ def watch_state_path(watch_config: dict) -> pathlib.Path:
 def source_key(source: dict) -> str:
     if source["type"] == "github_issue_comments":
         return f"comments:{source['repo']}#{source['issue']}"
-    if source["type"] == "forum_report":
-        return f"forum:{source['label']}"
+    if source["type"] == "report_files":
+        return f"reports:{source['dir']}:{source.get('glob', '*.md')}"
     return f"discord:{source['channel_id']}"
 
 
@@ -108,44 +108,37 @@ def fetch_channel_messages(source: dict, after_id: int | None) -> list[dict]:
         cursor = max(int(message["id"]) for message in page)
 
 
-def forum_events(report: dict) -> list[tuple[str, str]]:
-    """포럼 점검 보고(JSON)에서 새 글(NEWTHREAD)·새 댓글(NEWREPLY) 사건을 뽑는다."""
-    events = []
-    for kind, field in (("NEWTHREAD", "new_threads"), ("NEWREPLY", "updated_threads")):
-        for thread in report.get(field, []):
-            messages = thread.get("new_messages") or []
-            latest = messages[-1] if kind == "NEWREPLY" and messages else (messages[0] if messages else {})
-            tags = f" [{', '.join(thread['tags'])}]" if thread.get("tags") else ""
-            body = f" — {latest.get('author', '?')}: {one_line(latest.get('content'), 160)}" if latest else ""
-            events.append((kind, f"{thread.get('name', '?')}{tags}{body}"))
-    return events
+def label_with_handoff(source: dict) -> str:
+    """접수 전담(owner)이 받는 사건에 넘길 곳(handoff_owner)을 붙인다. 값의 정본은 감시 설정 한 곳이다."""
+    return f"{source['label']} (넘길 곳 {source['handoff_owner']})" if source.get("handoff_owner") else source["label"]
 
 
-def poll_forum(source: dict, emit, is_dry_run: bool = False) -> str:
-    """기존 포럼 점검 도구(command, 보고 JSON 을 stdout 으로)를 이 소스 전용 상태 폴더로 돌린다. 도구가 상태를 스스로 관리한다."""
-    if is_dry_run:
-        return "dry-run: 포럼 도구는 실행하면 상태를 바꿔 실제 사건을 잃게 하므로 건너뜀"
-    state_dir = pathlib.Path(source.get("state_dir", f"~/.cache/agent-event-watch/forum-{source['label']}")).expanduser()
-    state_dir.mkdir(parents=True, exist_ok=True)
-    environment = {**os.environ, "CODYSSEY_FORUM_STATE_DIR": str(state_dir)}
-    result = subprocess.run(source["command"], capture_output=True, text=True, timeout=120, check=True, env=environment)
-    report = json.loads(result.stdout)
-    if report.get("first_run"):
-        return f"기준선(스레드 {len(report.get('all_threads', []))}개)"
-    events = forum_events(report)
-    for kind, text in events:
+def poll_report_files(source: dict, state: dict, emit) -> str:
+    """접수 보고서 폴더의 새 파일을 사건으로 낸다(NEWREPORT). 본문은 싣지 않고 파일 이름만 — 원문(고객 글)은 배달하지 않는다."""
+    key = source_key(source)
+    directory = pathlib.Path(source["dir"]).expanduser()
+    names = sorted(path.name for path in directory.glob(source.get("glob", "*.md")))
+    seen = state.get(key)
+    state[key] = names
+    if seen is None:
+        return f"기준선 {len(names)}개"
+    new_names = [name for name in names if name not in set(seen)]
+    for name in new_names:
+        text = f"{one_line(name, 200)}"
         if source.get("owner"):
-            emit(kind, source["owner"], f"{source['label']} {text}")
+            emit("NEWREPORT", source["owner"], f"{label_with_handoff(source)} {text} (경로 {directory / name})")
         else:
-            emit(kind, source["label"], text)
-    return f"새 {len(events)}건" if events else "새 항목 없음"
+            emit("NEWREPORT", source["label"], f"{text} (경로 {directory / name})")
+    return f"새 {len(new_names)}건" if new_names else "새 항목 없음"
 
 
 def poll_source(source: dict, state: dict, emit, commit, is_dry_run: bool = False) -> str:
     """새 항목을 emit 하고 상태를 갱신한다. 상태 문자열(기준선·새 N건·없음)을 돌려준다."""
-    if source["type"] == "forum_report":
-        return poll_forum(source, emit, is_dry_run)
     key = source_key(source)
+    if source["type"] == "report_files":
+        status = poll_report_files(source, state, emit)
+        commit()
+        return status
     last_id = state.get(key)
     if source["type"] == "github_issue_comments":
         items, kind, describe = fetch_issue_comments(source), "NEWCOMMENT", describe_comment
@@ -157,7 +150,7 @@ def poll_source(source: dict, state: dict, emit, commit, is_dry_run: bool = Fals
     new_items = select_new_items(items, last_id)
     for item in new_items:
         if source.get("owner"):
-            emit(kind, source["owner"], f"{source['label']} {describe(item)}")
+            emit(kind, source["owner"], f"{label_with_handoff(source)} {describe(item)}")
         else:
             emit(kind, source["label"], describe(item))
         state[key] = int(item["id"])

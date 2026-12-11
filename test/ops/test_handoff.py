@@ -51,13 +51,14 @@ class WatchLinesTest(unittest.TestCase):
             watch.write_text(json.dumps({"sources": [
                 {"owner": "other", "label": "#남의것"},
                 {"owner": "me", "label": "#262", "reason": "고도화", "added": "12-01", "close_when": "승인 끝"},
-                {"owner": "me", "label": "DM", "enabled": False}]}), encoding="utf-8")
+                {"owner": "me", "label": "DM", "enabled": False}, {"owner": "intake", "handoff_owner": "me", "label": "#포럼"}]}), encoding="utf-8")
             lines = handoff.current_watch_lines({"repo_root": pathlib.Path(directory), "event_watch_config": "w.json"}, "me")
             text = "\n".join(lines)
-            self.assertIn("#262 — 고도화 (추가 12-01, 닫는 조건: 승인 끝)", text)
+            self.assertIn("#262 [받는 팬] — 고도화 (추가 12-01, 닫는 조건: 승인 끝)", text)
             self.assertIn("DM", text)
             self.assertIn("[꺼짐]", text)
             self.assertNotIn("#남의것", text)
+            self.assertIn("#포럼 [넘김받는 곳]", text)
 
 
 class HandoffDocTest(unittest.TestCase):

@@ -36,7 +36,7 @@
 ```
 
 `notify_command` 는 마지막 인자로 본문 파일 경로를 받는다. `token_check` 의 기준값은 생략하면 위 기본값.
-감시 소스 설정(`event_watch_config`)은 `interval_seconds`·`failure_alert_after`·`state_dir`·`sources`(`github_issue_comments`, `discord_channel`).
+감시 소스 설정(`event_watch_config`)은 `interval_seconds`·`failure_alert_after`·`state_dir`·`sources`(`github_issue_comments`, `discord_channel`, `report_files`). 소스마다 `owner`(사건을 받는 팬, 예: 접수 전담 intake)·`handoff_owner`(넘길 담당 총괄)·`reason`·`added`·`close_when`·`enabled`. `report_files` 는 폴더에 생기는 새 보고서의 **파일 이름만** 사건으로 낸다(NEWREPORT, 원문 미배달).
 
 `agent-handoff` 는 새 세션을 기다리느라 1~2분 걸릴 수 있어 Bash 도구 timeout 을 늘려(300000) 실행한다. 인계 중에는 배달기가 그 이름에 배달하지 않는다(`state/handoff.<이름>`, 새 세션의 `agent-takeover` 가 지우고 15분이 지나면 무시).
 
