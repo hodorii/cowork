@@ -120,6 +120,22 @@ class DeliverOnceTest(unittest.TestCase):
                 self.assertIn("동작 중", deliver.deliver_once("pm", {}, False))
 
 
+class KnownOwnersTest(unittest.TestCase):
+    def test_owner_only_in_watch_config_is_also_excluded_for_others(self):
+        import json
+        with tempfile.TemporaryDirectory() as directory:
+            watch = pathlib.Path(directory) / "w.json"
+            watch.write_text(json.dumps({"sources": [{"owner": "review-alert-day"}, {"label": "x"}]}), encoding="utf-8")
+            config = {"repo_root": pathlib.Path(directory), "event_watch_config": "w.json", "roles": {"pm": {}, "review-adv-lead": {}}}
+            owners = deliver.known_owners(config)
+            self.assertEqual(owners, {"pm", "review-adv-lead", "review-alert-day"})
+            pattern = deliver.exclude_pattern({"_other_owners": sorted(owners - {"pm"})})
+            spool = {"pending": [], "delivered": [], "last_delivery": 0, "state_seen": {}}
+            deliver.merge_into_spool(spool, ["12-11 10:00:00 NEWMSG[review-alert-day] 경보 글"], 1.0, pattern)
+            self.assertEqual(spool["pending"], [])
+            self.assertEqual(deliver.known_owners({"roles": {"pm": {}}, "event_watch_config": "없음.json", "repo_root": pathlib.Path(directory)}), {"pm"})
+
+
 class StallAlertTest(unittest.TestCase):
     def test_long_hold_raises_one_alert_and_delivery_resets_it(self):
         alerts = []

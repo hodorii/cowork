@@ -90,6 +90,41 @@ class OwnerRoutingTest(unittest.TestCase):
         self.assertTrue(emitted[0][2].startswith("#채널 "))
 
 
+class ForumReportTest(unittest.TestCase):
+    REPORT = {"first_run": False, "new_threads": [{"name": "로그인 오류", "tags": ["🚨긴급"], "new_messages": [{"author": "고객", "content": "안 돼요\n급해요"}]}],
+              "updated_threads": [{"name": "배포 문의", "tags": [], "new_messages": [{"author": "a", "content": "첫"}, {"author": "b", "content": "최신 댓글"}]}]}
+
+    def test_events_from_report_use_first_message_for_thread_and_latest_for_reply(self):
+        events = watch.forum_events(self.REPORT)
+        self.assertEqual(events[0][0], "NEWTHREAD")
+        self.assertIn("로그인 오류 [🚨긴급] — 고객: 안 돼요 급해요", events[0][1])
+        self.assertEqual(events[1], ("NEWREPLY", "배포 문의 — b: 최신 댓글"))
+
+    def test_first_run_is_baseline_and_owner_tags_events(self):
+        source = {"type": "forum_report", "label": "포럼", "command": ["x"], "owner": "pm", "state_dir": "/tmp/forum-test-state"}
+        emitted = []
+        for report, expected in (({"first_run": True, "all_threads": [1, 2]}, "기준선"), (self.REPORT, "새 2건")):
+            with mock.patch.object(watch.subprocess, "run", return_value=mock.Mock(stdout=json.dumps(report))):
+                status = watch.poll_forum(source, lambda *a: emitted.append(a))
+            self.assertIn(expected, status)
+        self.assertEqual(emitted[0][:2], ("NEWTHREAD", "pm"))
+        self.assertTrue(emitted[0][2].startswith("포럼 "))
+
+
+class SharedKeyTest(unittest.TestCase):
+    def run_cycle(self, sources):
+        old, new = {**CHANNEL_SOURCE, "enabled": False}, CHANNEL_SOURCE
+        state = {watch.source_key(CHANNEL_SOURCE): 1}
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"COWORK_STATE_DIR": directory}), \
+                mock.patch.object(watch, "fetch_channel_messages", return_value=[message(2), message(3)]):
+            watch.poll_all({"sources": [old, new] if sources == "off-first" else [new, old]}, state, {}, False, pathlib.Path(directory) / "s.json")
+            return (pathlib.Path(directory) / "events.log").read_text(encoding="utf-8").count("NEWMSG")
+
+    def test_disabled_twin_does_not_erase_enabled_baseline(self):
+        self.assertEqual(self.run_cycle("off-first"), 2)
+        self.assertEqual(self.run_cycle("on-first"), 2)
+
+
 class DisabledSourceTest(unittest.TestCase):
     def test_disabled_source_is_not_polled(self):
         disabled = {**CHANNEL_SOURCE, "enabled": False}

@@ -20,7 +20,7 @@ import sys
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from agent_ops_config import load_config, notify  # noqa: E402
+from agent_ops_config import load_config, notify, resolve_path  # noqa: E402
 from event_log import append_event  # noqa: E402
 import herdr_io  # noqa: E402
 
@@ -267,6 +267,17 @@ def remove_old_deliveries(now_seconds: float) -> None:
             pass
 
 
+def known_owners(config: dict) -> set[str]:
+    """운영 설정 roles 와 감시 소스의 owner 를 합친다. 설정에 없는 팬이 owner 여도 그 글이 다른 대상에게 배달되지 않게 한다."""
+    owners = set(config.get("roles", {}))
+    try:
+        watch_config = json.loads(resolve_path(config, config["event_watch_config"]).read_text(encoding="utf-8"))
+        owners |= {source["owner"] for source in watch_config["sources"] if source.get("owner")}
+    except (KeyError, OSError, ValueError):
+        pass
+    return owners
+
+
 def delivery_targets(config: dict) -> dict[str, dict]:
     return {name: role["event_delivery"] for name, role in config.get("roles", {}).items() if "event_delivery" in role}
 
@@ -280,7 +291,7 @@ def main() -> int:
     global NOTIFY
     NOTIFY = lambda text: notify(config, text)  # noqa: E731
     targets = delivery_targets(config)
-    targets = {name: {**settings, "_other_owners": [other for other in config["roles"] if other != name]} for name, settings in targets.items()}
+    targets = {name: {**settings, "_other_owners": sorted(known_owners(config) - {name})} for name, settings in targets.items()}
     if not targets:
         sys.exit("설정 roles.<이름>.event_delivery 가 없다")
     last_messages: dict[str, str] = {}

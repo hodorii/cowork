@@ -43,6 +43,8 @@ def watch_state_path(watch_config: dict) -> pathlib.Path:
 def source_key(source: dict) -> str:
     if source["type"] == "github_issue_comments":
         return f"comments:{source['repo']}#{source['issue']}"
+    if source["type"] == "forum_report":
+        return f"forum:{source['label']}"
     return f"discord:{source['channel_id']}"
 
 
@@ -106,8 +108,41 @@ def fetch_channel_messages(source: dict, after_id: int | None) -> list[dict]:
         cursor = max(int(message["id"]) for message in page)
 
 
+def forum_events(report: dict) -> list[tuple[str, str]]:
+    """포럼 점검 보고(JSON)에서 새 글(NEWTHREAD)·새 댓글(NEWREPLY) 사건을 뽑는다."""
+    events = []
+    for kind, field in (("NEWTHREAD", "new_threads"), ("NEWREPLY", "updated_threads")):
+        for thread in report.get(field, []):
+            messages = thread.get("new_messages") or []
+            latest = messages[-1] if kind == "NEWREPLY" and messages else (messages[0] if messages else {})
+            tags = f" [{', '.join(thread['tags'])}]" if thread.get("tags") else ""
+            body = f" — {latest.get('author', '?')}: {one_line(latest.get('content'), 160)}" if latest else ""
+            events.append((kind, f"{thread['name']}{tags}{body}"))
+    return events
+
+
+def poll_forum(source: dict, emit) -> str:
+    """기존 포럼 점검 도구(command, 보고 JSON 을 stdout 으로)를 이 소스 전용 상태 폴더로 돌린다. 도구가 상태를 스스로 관리한다."""
+    state_dir = pathlib.Path(source.get("state_dir", f"~/.cache/agent-event-watch/forum-{source['label']}")).expanduser()
+    state_dir.mkdir(parents=True, exist_ok=True)
+    environment = {**os.environ, "CODYSSEY_FORUM_STATE_DIR": str(state_dir)}
+    result = subprocess.run(source["command"], capture_output=True, text=True, timeout=120, check=True, env=environment)
+    report = json.loads(result.stdout)
+    if report.get("first_run"):
+        return f"기준선(스레드 {len(report.get('all_threads', []))}개)"
+    events = forum_events(report)
+    for kind, text in events:
+        if source.get("owner"):
+            emit(kind, source["owner"], f"{source['label']} {text}")
+        else:
+            emit(kind, source["label"], text)
+    return f"새 {len(events)}건" if events else "새 항목 없음"
+
+
 def poll_source(source: dict, state: dict, emit, commit) -> str:
     """새 항목을 emit 하고 상태를 갱신한다. 상태 문자열(기준선·새 N건·없음)을 돌려준다."""
+    if source["type"] == "forum_report":
+        return poll_forum(source, emit)
     key = source_key(source)
     last_id = state.get(key)
     if source["type"] == "github_issue_comments":
@@ -144,9 +179,11 @@ def save_state(path: pathlib.Path, state: dict) -> None:
 
 def poll_all(config: dict, state: dict, failure_streaks: dict, is_dry_run: bool, state_path: pathlib.Path) -> dict:
     statuses = {}
+    enabled_keys = {source_key(source) for source in config["sources"] if source.get("enabled") is not False}
     for source in config["sources"]:
         if source.get("enabled") is False:
-            state.pop(source_key(source), None)  # 다시 켤 때 그동안의 글이 한꺼번에 사건이 되지 않게 기준선을 새로 잡는다
+            if source_key(source) not in enabled_keys:  # 같은 대상을 켜 둔 다른 항목의 기준선은 지우지 않는다
+                state.pop(source_key(source), None)  # 다시 켤 때 그동안의 글이 한꺼번에 사건이 되지 않게 기준선을 새로 잡는다
             continue
         key = source_key(source)
 
