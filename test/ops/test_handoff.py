@@ -34,6 +34,15 @@ class StateTest(unittest.TestCase):
             self.assertEqual(state.read_waiting(path), ["a", "c"])
 
 
+class WaitingTest(unittest.TestCase):
+    def test_done_by_unique_text_and_ambiguous_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "w.md"
+            state.write_waiting(path, ["A 건", "B 건", "B 두번째"])
+            state.edit_waiting(path, lambda items: items.append("줄\n바꿈"))
+            self.assertEqual(state.read_waiting(path)[-1], "줄 바꿈")
+
+
 class HandoffDocTest(unittest.TestCase):
     AGENT = {"pane_id": "w:p9", "agent_session": {}}
 
@@ -54,6 +63,8 @@ class HandoffDocTest(unittest.TestCase):
         self.assertTrue(handoff.has_worklog_block(log, "w:p9", "pm-old"))
         self.assertTrue(handoff.has_worklog_block(log, "w:p9", "zzz"))
         self.assertFalse(handoff.has_worklog_block(log, "w:p7", "pm"))
+        self.assertFalse(handoff.has_worklog_block("## 10:00 · 일 (pm-old, w:p90)\n", "w:p9", "pm-old-x"))
+        self.assertFalse(handoff.has_worklog_block("## 10:00 · pm 교체 인수 (other)\n", "w:p9", "pm"))
 
 
 if __name__ == "__main__":

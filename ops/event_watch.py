@@ -23,14 +23,13 @@ import urllib.request
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from agent_ops_config import load_config, resolve_path  # noqa: E402
-from event_log import append_event  # noqa: E402
+from event_log import append_event, sanitize_line  # noqa: E402
 
 EVENT_TEXT_LIMIT = 260
 DISCORD_PAGE_SIZE = 50
 DISCORD_TOKEN_COMMAND: list[str] = []
 DISCORD_TOKEN_CWD: str | None = None
 KST = datetime.timezone(datetime.timedelta(hours=9))
-_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]+")
 
 
 def watch_state_path(watch_config: dict) -> pathlib.Path:
@@ -45,7 +44,7 @@ def source_key(source: dict) -> str:
 
 
 def one_line(text: str, limit: int = EVENT_TEXT_LIMIT) -> str:
-    return _CONTROL_CHARS.sub(" ", text or "").strip()[:limit]
+    return sanitize_line(text or "").strip()[:limit]
 
 
 def format_event_line(now: datetime.datetime, kind: str, label: str, text: str) -> str:

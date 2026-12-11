@@ -25,7 +25,8 @@ import worklog_draft  # noqa: E402
 COWORK_HOME = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_TEMPLATE = COWORK_HOME / "ops/templates/HANDOFF-TEMPLATE.md"
 SECTION_KEYS = (("열린 일", "open"), ("답 대기", "waiting"), ("끝난 일", "done"))
-READY_TIMEOUT_MS = 90_000
+READY_TIMEOUT_MS = 40_000
+FIRST_PROMPT_ATTEMPTS = 6
 
 
 class HandoffError(Exception):
@@ -41,7 +42,8 @@ def session_context_k(agent: dict) -> str:
 
 def has_worklog_block(worklog_text: str, pane_id: str, name: str) -> bool:
     headings = [line for line in worklog_text.splitlines() if line.startswith("## ")]
-    return any(pane_id in line or re.search(rf"[(, ]{re.escape(name)}[,) ]", line) for line in headings)
+    pattern = re.compile(rf"\((?:.*, )?(?:{re.escape(pane_id)}|{re.escape(name)})(?:, .*)?\)\s*$")
+    return any(pattern.search(line) for line in headings)
 
 
 def ensure_worklog_block(config: dict, name: str, agent: dict, now: datetime.datetime, is_dry_run: bool) -> str:
@@ -51,7 +53,7 @@ def ensure_worklog_block(config: dict, name: str, agent: dict, now: datetime.dat
     existing = worklog.read_text(encoding="utf-8") if worklog.exists() else ""
     if has_worklog_block(existing, agent["pane_id"], name):
         return f"일지 블록 있음({worklog})"
-    state_dir = handoff_state.COWORK_STATE_DIR
+    state_dir = herdr_io.cowork_state_dir()
     draft = worklog_draft.build_draft(
         now.date(), "00:00",
         worklog_draft.read_lines(state_dir / "ledger.tsv"), worklog_draft.read_lines(state_dir / "events.log"),
@@ -117,7 +119,7 @@ def start_new_session(name: str, old_pane: str, cwd: str, role: dict) -> str:
         raise HandoffError(f"새 팬 만들기 실패: {split.stderr.strip()[:200]}")
     new_pane = pane_id_from(split)
     try:
-        started = herdr_io.run_herdr(["agent", "start", name, "--kind", "claude", "--pane", new_pane, "--", "--model", role.get("launch_model", "opus")], timeout=60)
+        started = herdr_io.run_herdr(["agent", "start", name, "--kind", "claude", "--pane", new_pane, "--", "--model", role.get("launch_model", "opus")], timeout=40)
         if started.returncode != 0:
             raise HandoffError(f"새 세션 시작 실패: {started.stderr.strip()[:200]}")
         ready = herdr_io.run_herdr(["agent", "wait", name, "--until", "idle", "--timeout", str(READY_TIMEOUT_MS)], timeout=READY_TIMEOUT_MS // 1000 + 10)
@@ -127,6 +129,15 @@ def start_new_session(name: str, old_pane: str, cwd: str, role: dict) -> str:
         herdr_io.run_herdr(["pane", "close", new_pane])
         raise
     return new_pane
+
+
+def send_with_retry(name: str, text: str) -> None:
+    """새 세션이 아직 준비 중이면 거절하므로 idle 을 기다렸다 다시 보낸다. 끝내 안 되면 알리고 중단한다."""
+    for _ in range(FIRST_PROMPT_ATTEMPTS):
+        if herdr_io.send_prompt(name, text):
+            return
+        herdr_io.run_herdr(["agent", "wait", name, "--until", "idle", "--timeout", "10000"], timeout=20)
+    raise HandoffError(f"새 세션({name})에 지시를 넣지 못했다 — 새 팬에서 인계서를 직접 읽게 하고, 끝나면 agent-takeover 를 실행한다")
 
 
 def main() -> int:
@@ -154,8 +165,7 @@ def main() -> int:
     sections = handoff_state.build_sections(config, name, now)
     if not is_dry_run and "state_file" in role:
         state_target = resolve_path(config, role["state_file"])
-        state_target.parent.mkdir(parents=True, exist_ok=True)
-        state_target.write_text(handoff_state.render_state(name, sections, now), encoding="utf-8")
+        handoff_state.write_atomic(state_target, handoff_state.render_state(name, sections, now))
     template_path = pathlib.Path(role["handoff_template"]).expanduser() if "handoff_template" in role else DEFAULT_TEMPLATE
     handoff_path = next_handoff_path(resolve_path(config, role["handoff_dir"]), name, now)
     role_file = str(resolve_path(config, role["role_file"]))
@@ -170,17 +180,22 @@ def main() -> int:
 
     handoff_path.parent.mkdir(parents=True, exist_ok=True)
     handoff_path.write_text(text, encoding="utf-8")
+    marker = herdr_io.handoff_marker_path(name)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(f"{now.isoformat()} {me['pane_id']}\n", encoding="utf-8")
     renamed = herdr_io.run_herdr(["agent", "rename", me["pane_id"], f"{name}-old"])
     if renamed.returncode != 0:
+        marker.unlink(missing_ok=True)
         raise HandoffError(f"옛 팬 이름 변경 실패: {renamed.stderr.strip()[:200]}")
     try:
         new_pane = start_new_session(name, me["pane_id"], me.get("cwd") or os.getcwd(), role)
     except Exception:
         herdr_io.run_herdr(["agent", "rename", me["pane_id"], name])
+        marker.unlink(missing_ok=True)
         raise
     herdr_io.run_herdr(["pane", "rename", new_pane, f"{name} · 인계 이어받기"])
-    herdr_io.send_prompt(name, f"/rename {name}")
-    herdr_io.send_prompt(name, first_instruction)
+    send_with_retry(name, f"/rename {name}")
+    send_with_retry(name, first_instruction)
     print(f"인계 시작: 새 팬 {new_pane}, 인계서 {handoff_path}. 이 세션은 새 일을 받지 않는다 — 새 세션이 agent-takeover 로 이 팬을 닫는다.")
     return 0
 

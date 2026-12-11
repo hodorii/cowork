@@ -4,6 +4,9 @@ from __future__ import annotations
 import fcntl
 import os
 import pathlib
+import re
+
+_LINE_BREAKERS = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 
 
 def events_path() -> pathlib.Path:
@@ -11,7 +14,13 @@ def events_path() -> pathlib.Path:
     return pathlib.Path(state_dir) / "events.log"
 
 
+def sanitize_line(text: str) -> str:
+    """한 줄 사건에 줄 나눔·제어 문자(유니코드 줄 구분자 포함)가 남으면 읽는 쪽에서 가짜 사건 줄이 된다."""
+    return _LINE_BREAKERS.sub(" ", text)
+
+
 def append_event(line: str) -> None:
+    line = sanitize_line(line)
     path = events_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as events_file:

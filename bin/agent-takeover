@@ -46,8 +46,9 @@ if [ -z "$old_pane_id" ]; then fail_check "옛 팬 '$old_pane_ref' 를 찾지 �
 
 today_worklog="$worklog_dir/$(date +%Y%m%d).md"
 has_worklog_block=0
+# 제목 끝 괄호 목록(세션 이름, 팬 id)의 한 항목과 정확히 같아야 한다
 if [ -n "$old_pane_id" ] && [ -f "$today_worklog" ] \
-   && grep -E '^## ' "$today_worklog" | grep -qE "(${old_pane_id}|[(, ]${old_name}[,) ])"; then has_worklog_block=1; fi
+   && grep -E '^## ' "$today_worklog" | grep -qE "\((.*, )?(${old_pane_id}|${old_name})(, .*)?\)[[:space:]]*$"; then has_worklog_block=1; fi
 if [ "$has_worklog_block" = 1 ]; then report "OK   옛 팬 일지 블록 있음($today_worklog)"
 elif [ -n "$old_pane_id" ]; then fail_check "옛 팬 $old_name($old_pane_id) 의 일지 블록이 오늘 일지에 없다 — 닫지 않는다"; fi
 
@@ -65,12 +66,22 @@ if [ "${#notify_command[@]}" -gt 0 ]; then
   fi
 fi
 
-if [ "$has_worklog_block" = 1 ] && [ -n "$old_pane_id" ]; then
+old_is_busy=0
+if [ "$has_worklog_block" = 1 ] && [ -n "$old_pane_id" ] && [ "$is_dry_run" = 0 ]; then
+  for _ in $(seq 1 30); do
+    old_status="$(herdr agent get "$old_pane_id" 2>/dev/null | jq -r '.result.agent.agent_status // empty')"
+    case "$old_status" in idle|done) old_is_busy=0; break ;; *) old_is_busy=1; sleep 2 ;; esac
+  done
+  [ "$old_is_busy" = 1 ] && fail_check "옛 팬 $old_name($old_pane_id) 가 아직 일하는 중($old_status) — 닫지 않는다"
+fi
+if [ "$old_is_busy" = 0 ] && [ "$has_worklog_block" = 1 ] && [ -n "$old_pane_id" ]; then
   if [ "$is_dry_run" = 1 ]; then report "[dry-run] herdr pane close $old_pane_id"
   else herdr pane close "$old_pane_id" > /dev/null && report "OK   옛 팬 $old_pane_id 닫음" || fail_check "옛 팬 닫기 실패"; fi
 elif [ -n "$old_pane_id" ] && [ "$is_dry_run" = 0 ]; then
   printf '%s\n' "- $stamp $my_name: [인수 알림] 옛 팬 ${old_name}(${old_pane_id}) 일지 블록 없음 — 닫지 않음, 쓰게 하거나 대신 기록 필요" >> "$progress_report"
 fi
 
+marker="${COWORK_STATE_DIR:-$HOME/.agents/cowork/state}/handoff.$my_name"
+[ "$is_dry_run" = 0 ] && [ "$failed_checks" -eq 0 ] && rm -f "$marker"
 [ "$has_worklog_block" = 0 ] && [ -n "$old_pane_id" ] && exit 3
 [ "$failed_checks" -eq 0 ] || exit 1

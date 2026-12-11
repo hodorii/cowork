@@ -3,24 +3,25 @@
 
 사용: agent-state <이름>                      상태 파일을 새로 만들어(roles.<이름>.state_file) 출력
       agent-state <이름> wait add "<글>"       답 대기에 한 줄 추가
-      agent-state <이름> wait done <번호>      답 대기에서 지움(번호는 wait list 의 것)
+      agent-state <이름> wait done <번호|글 일부>  답 대기에서 지움(글 일부는 한 항목에만 맞아야 함)
       agent-state <이름> wait list
 """
 from __future__ import annotations
 
 import argparse
 import datetime
+import fcntl
 import os
 import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from agent_ops_config import load_config, resolve_path, role_of  # noqa: E402
+import herdr_io  # noqa: E402
 import worklog_draft  # noqa: E402
 
 OPEN_STATUSES = ("open", "late", "noart", "unaccepted")
 OPEN_ORDER_LIMIT = 25
-COWORK_STATE_DIR = pathlib.Path(os.environ.get("COWORK_STATE_DIR") or pathlib.Path.home() / ".agents/cowork/state")
 
 
 def waiting_path(config: dict, role: dict) -> pathlib.Path:
@@ -34,11 +35,26 @@ def read_waiting(path: pathlib.Path) -> list[str]:
         return []
 
 
-def write_waiting(path: pathlib.Path, items: list[str]) -> None:
+def write_atomic(path: pathlib.Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
-    temporary.write_text("".join(f"- {item}\n" for item in items), encoding="utf-8")
+    temporary.write_text(text, encoding="utf-8")
     temporary.replace(path)
+
+
+def write_waiting(path: pathlib.Path, items: list[str]) -> None:
+    write_atomic(path, "".join(f"- {' '.join(item.split())}\n" for item in items))
+
+
+def edit_waiting(path: pathlib.Path, edit) -> list[str]:
+    """읽고-고치고-쓰는 사이 다른 세션이 끼어들지 못하게 잠근다."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_suffix(".lock").open("w") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        items = read_waiting(path)
+        edit(items)
+        write_waiting(path, items)
+        return items
 
 
 def open_orders(ledger_lines: list[str], owner: str) -> tuple[list[str], int]:
@@ -53,7 +69,7 @@ def open_orders(ledger_lines: list[str], owner: str) -> tuple[list[str], int]:
 
 
 def finished_today(config: dict, role: dict, owner: str, day: datetime.date) -> list[str]:
-    events = worklog_draft.read_lines(COWORK_STATE_DIR / "events.log")
+    events = worklog_draft.read_lines(herdr_io.cowork_state_dir() / "events.log")
     progress = worklog_draft.read_lines(resolve_path(config, role["report_path"])) if "report_path" in role else []
     decisions = worklog_draft.read_lines(resolve_path(config, role["decisions_file"])) if "decisions_file" in role else []
     items = worklog_draft.parse_events(events, day, owner) + worklog_draft.parse_progress_report(progress, day) + worklog_draft.parse_decisions(decisions, day)
@@ -62,7 +78,7 @@ def finished_today(config: dict, role: dict, owner: str, day: datetime.date) -> 
 
 def build_sections(config: dict, name: str, now: datetime.datetime) -> dict[str, list[str]]:
     role = role_of(config, name)
-    orders, total = open_orders(worklog_draft.read_lines(COWORK_STATE_DIR / "ledger.tsv"), name)
+    orders, total = open_orders(worklog_draft.read_lines(herdr_io.cowork_state_dir() / "ledger.tsv"), name)
     if total > len(orders):
         orders.append(f"(그 밖에 열린 지시 {total - len(orders)}건 — ledger.tsv)")
     return {
@@ -87,15 +103,20 @@ def main() -> int:
     config = load_config()
     role = role_of(config, arguments.name)
     if arguments.action[:1] == ["wait"]:
-        path, items = waiting_path(config, role), read_waiting(waiting_path(config, role))
+        path = waiting_path(config, role)
         verb = arguments.action[1] if len(arguments.action) > 1 else "list"
-        if verb == "add" and len(arguments.action) == 3:
-            write_waiting(path, items + [arguments.action[2]])
-        elif verb == "done" and len(arguments.action) == 3 and arguments.action[2].isdigit() and 1 <= int(arguments.action[2]) <= len(items):
-            del items[int(arguments.action[2]) - 1]
-            write_waiting(path, items)
+        argument = arguments.action[2] if len(arguments.action) == 3 else None
+        if verb == "add" and argument:
+            edit_waiting(path, lambda items: items.append(argument))
+        elif verb == "done" and argument:
+            def remove(items: list[str]) -> None:
+                matches = [index for index, item in enumerate(items) if (argument.isdigit() and index + 1 == int(argument)) or (not argument.isdigit() and argument in item)]
+                if len(matches) != 1:
+                    sys.exit(f"'{argument}' 에 맞는 항목이 {len(matches)}개다 — 번호나 겹치지 않는 글 일부로 지정한다")
+                del items[matches[0]]
+            edit_waiting(path, remove)
         elif verb != "list":
-            sys.exit("사용: wait add \"<글>\" | wait done <번호> | wait list")
+            sys.exit("사용: wait add \"<글>\" | wait done <번호|글 일부> | wait list")
         for number, item in enumerate(read_waiting(path), 1):
             print(f"{number}. {item}")
         return 0
@@ -103,10 +124,7 @@ def main() -> int:
     text = render_state(arguments.name, build_sections(config, arguments.name, now), now)
     if "state_file" in role:
         target = resolve_path(config, role["state_file"])
-        target.parent.mkdir(parents=True, exist_ok=True)
-        temporary = target.with_suffix(".tmp")
-        temporary.write_text(text, encoding="utf-8")
-        temporary.replace(target)
+        write_atomic(target, text)
     sys.stdout.write(text)
     return 0
 

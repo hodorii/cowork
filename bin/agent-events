@@ -90,7 +90,7 @@ gather() {
 }
 
 commit() {
-  echo "$NEW_OFFSET" > "$OFFSET"
+  echo "$NEW_OFFSET" > "$OFFSET.tmp" && mv "$OFFSET.tmp" "$OFFSET"
   if [ "$is_merged" = 1 ]; then
     local p; for p in "${!NEW_RCUR[@]}"; do RCUR[$p]="${NEW_RCUR[$p]}"; done
     save_report_cursor

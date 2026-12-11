@@ -9,7 +9,7 @@
 | `agent-event-watch [--once] [--dry-run]` | 외부 소스(이슈 댓글·디스코드 채널)의 새 글을 사건 파일에 한 줄씩 |
 | `agent-event-deliver [--once] [--dry-run]` | 쉬는 대상(`roles.<이름>.event_delivery`)에게 쌓인 사건을 입력칸이 비었을 때 prompt 로 한 번에 배달(Monitor 불필요). 급한 사건 먼저, 최소 간격, 중복 없음 |
 | `agent-handoff <이름> [--note "…"] [--dry-run]` | 인계 한 명령: 일지 블록 확인·덧붙임 → 인계서 → 새 팬 → 이름 이전 → 새 세션 → 첫 지시 |
-| `agent-state <이름> [wait add\|done\|list]` | 인계 상태 파일(열린 지시·답 대기·오늘 끝난 일) 생성, 답 대기만 손으로 관리 |
+| `agent-state <이름> [wait add\|done <번호\|글 일부>\|list]` | 인계 상태 파일(열린 지시·답 대기·오늘 끝난 일) 생성, 답 대기만 손으로 관리 |
 | `agent-takeover [--dry-run] <내 이름> <옛 팬>` | 교체 인수: 서비스·이름 확인, 보고 기록, 알림, 일지 확인 뒤 옛 팬 닫기 |
 | `agent-worklog-draft <이름> [날짜] [--since HH:MM]` | 그날 지시·완료·보고·결정을 시간순 일지 초안으로 stdout |
 
@@ -31,11 +31,13 @@
                   "min_available_bytes": 2147483648, "max_swap_ratio": 0.9, "handover_tokens_by_agent": {"a": 200000}},
   "roles": {"a": {"title": "...", "report_path": "...", "decisions_file": "...", "required_services": ["..."],
                  "role_file": "...", "handoff_dir": "...", "waiting_file": "...", "state_file": "...", "launch_model": "opus",
-                 "event_delivery": {"min_interval_seconds": 60, "filter": ".", "urgent_regex": "BLOCKED|GONE|ATTN", "inline_limit": 15}}}
+                 "event_delivery": {"min_interval_seconds": 60, "filter": ".", "exclude_regex": "DISCORD\\[대기\\]", "urgent_kinds": ["BLOCKED", "GONE", "ATTN"], "inline_limit": 15}}}
 }
 ```
 
 `notify_command` 는 마지막 인자로 본문 파일 경로를 받는다. `token_check` 의 기준값은 생략하면 위 기본값.
 감시 소스 설정(`event_watch_config`)은 `interval_seconds`·`failure_alert_after`·`state_dir`·`sources`(`github_issue_comments`, `discord_channel`).
+
+`agent-handoff` 는 새 세션을 기다리느라 1~2분 걸릴 수 있어 Bash 도구 timeout 을 늘려(300000) 실행한다. 인계 중에는 배달기가 그 이름에 배달하지 않는다(`state/handoff.<이름>`, 새 세션의 `agent-takeover` 가 지우고 15분이 지나면 무시).
 
 시험: `python3 -m unittest discover -s test/ops -p 'test_*.py'`
