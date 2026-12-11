@@ -2,3 +2,4 @@
 state/
 bin/herdr-real
 bin/herdr-real.path
+__pycache__/
