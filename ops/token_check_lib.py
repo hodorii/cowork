@@ -122,13 +122,13 @@ def needs_fresh_session(context_tokens: int | None, status: str, idle_minutes: i
     return context_tokens >= FRESH_SESSION_TOKENS and (idle_minutes is None or idle_minutes > RECENT_MINUTES)
 
 
-def judge_alert_agent(context_tokens: int | None, status: str, idle_minutes: int | None) -> str | None:
+def judge_alert_agent(context_tokens: int | None, status: str, idle_minutes: int | None, handover_tokens: int | None = None) -> str | None:
     if context_tokens is None:
         return None
     if needs_fresh_session(context_tokens, status, idle_minutes):
         return ACTION_FRESH_SESSION
     is_recent = status == "working" or (idle_minutes is not None and idle_minutes <= RECENT_MINUTES)
-    return ACTION_HANDOVER if is_recent and context_tokens > HANDOVER_TOKENS else None
+    return ACTION_HANDOVER if is_recent and context_tokens > (handover_tokens or HANDOVER_TOKENS) else None
 
 
 def is_memory_low(available_bytes: int, swap_total_bytes: int, swap_used_bytes: int) -> bool:

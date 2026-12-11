@@ -1,0 +1,60 @@
+import datetime
+import os
+import pathlib
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "ops"))
+import handoff  # noqa: E402
+import handoff_state as state  # noqa: E402
+
+TEMPLATE = (pathlib.Path(__file__).resolve().parents[2] / "ops/templates/HANDOFF-TEMPLATE.md").read_text(encoding="utf-8")
+NOW = datetime.datetime(2026, 12, 11, 15, 0)
+
+
+def row(owner, ts, status, order="/x/a.md", target="t"):
+    return "\t".join(["id", str(ts), owner, target, order, "/o", "0", status])
+
+
+class StateTest(unittest.TestCase):
+    def test_open_orders_of_owner_only_newest_first_with_cap(self):
+        lines = [row("pm", 100 + i, "open", f"/x/{i}.md") for i in range(30)] + [row("pm", 5, "done"), row("other", 6, "open")]
+        shown, total = state.open_orders(lines, "pm")
+        self.assertEqual((len(shown), total), (state.OPEN_ORDER_LIMIT, 30))
+        self.assertTrue(shown[0].startswith("t ← 29.md"))
+
+    def test_waiting_add_and_done_by_number(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "w.md"
+            state.write_waiting(path, ["a", "b", "c"])
+            items = state.read_waiting(path)
+            del items[1]
+            state.write_waiting(path, items)
+            self.assertEqual(state.read_waiting(path), ["a", "c"])
+
+
+class HandoffDocTest(unittest.TestCase):
+    AGENT = {"pane_id": "w:p9", "agent_session": {}}
+
+    def test_render_fills_template_sections_and_keeps_placeholders_out(self):
+        text = handoff.render_handoff(TEMPLATE, "pm", self.AGENT, "/r/ROLE.md", {"open": ["지시1"], "waiting": [], "done": ["끝1"]},
+                                      ["- x w:p2 (idle)"], "메모", NOW, "261211a")
+        self.assertIn("- 지시1", text)
+        self.assertIn("## 답 대기\n- 없음", text)
+        self.assertIn("- 끝1", text)
+        self.assertIn("/r/ROLE.md", text)
+        self.assertIn("w:p9", text)
+        self.assertIn("## 인계 판단 메모(옛 세션)\n메모", text)
+        self.assertNotIn("<이름>", text)
+        self.assertNotIn("<팬 id>", text)
+
+    def test_worklog_block_detected_by_pane_id_or_name_only_in_headings(self):
+        log = "## 10:00~11:00 · 일 (pm-old, w:p9)\n본문 w:p7\n## 12:00 · 다른 (x)\n"
+        self.assertTrue(handoff.has_worklog_block(log, "w:p9", "pm-old"))
+        self.assertTrue(handoff.has_worklog_block(log, "w:p9", "zzz"))
+        self.assertFalse(handoff.has_worklog_block(log, "w:p7", "pm"))
+
+
+if __name__ == "__main__":
+    unittest.main()

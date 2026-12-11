@@ -25,6 +25,7 @@ LOG_PATH = resolve_path(CONFIG, SETTINGS["log"])
 NOTIFY_COMMAND = [str(resolve_path(CONFIG, part)) if part.endswith(".py") else part for part in CONFIG["notify_command"]]
 TARGET_NAMES = tuple(SETTINGS["targets"])
 ALERT_NAME = SETTINGS["alert_agent"]
+HANDOVER_TOKENS_BY_AGENT = SETTINGS.get("handover_tokens_by_agent", {})
 
 
 def run(command: list[str]) -> str:
@@ -85,7 +86,7 @@ def check_tokens(is_dry_run: bool, now: datetime.datetime) -> tuple[list[str], l
         context_k = "?" if usage["context_tokens"] is None else f"{usage['context_tokens'] // 1000}k"
         idle = "-" if usage["idle_minutes"] is None else f"{usage['idle_minutes']}m"
         if name == ALERT_NAME:
-            action = lib.judge_alert_agent(usage["context_tokens"], usage["status"], usage["idle_minutes"])
+            action = lib.judge_alert_agent(usage["context_tokens"], usage["status"], usage["idle_minutes"], HANDOVER_TOKENS_BY_AGENT.get(name))
         else:
             pane_text = run(["herdr", "pane", "read", agent["pane_id"], "--ansi"])
             action = lib.judge_agent(
@@ -96,7 +97,7 @@ def check_tokens(is_dry_run: bool, now: datetime.datetime) -> tuple[list[str], l
             usage["context_tokens"], usage["status"], usage["idle_minutes"]) else "정상")
         log_parts.append(f"{name} {context_k} {usage['status']} 휴지{idle} → {note}")
         if action:
-            message = f"토큰 점검(자동): 문맥 {context_k}·{usage['status']} — 정본 기준대로 {action}"
+            message = f"토큰 점검(자동): 문맥 {context_k}·{usage['status']} — 정본 기준대로 {action} (인계는 agent-handoff {name})"
             actions.append(send_prompt(name, message, is_dry_run))
     return log_parts, actions
 

@@ -1,0 +1,13 @@
+[Unit]
+Description=사건 배달 (쉬는 에이전트에게 쌓인 사건을 prompt 로, Monitor 불필요)
+
+[Service]
+Type=simple
+WorkingDirectory=@WORKDIR@
+Environment=AGENT_OPS_CONFIG=@OPS_CONFIG@
+ExecStart=@COWORK_HOME@/bin/agent-event-deliver
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

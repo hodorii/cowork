@@ -80,21 +80,21 @@ def read_lines(path: pathlib.Path) -> list[str]:
         return []
 
 
-def render_draft(items: list[tuple], open_orders: list[tuple], day: datetime.date, owner: str, title: str) -> str:
+def render_draft(items: list[tuple], open_orders: list[tuple], day: datetime.date, owner: str, title: str, label: str = "") -> str:
     if not items:
         return f"(작업일지 초안 {day}: 사실 없음)\n"
     items = sorted(items, key=lambda item: item[0])
-    out = [f"## {items[0][0]}~{items[-1][0]} · {title} — 초안 ({owner})", "### 확인된 것(시간순)"]
+    out = [f"## {items[0][0]}~{items[-1][0]} · {title} — 초안 ({label or owner})", "### 확인된 것(시간순)"]
     out += [f"- {time} {kind}: {clip(text)}" for time, kind, text in items]
     out += ["### 미결(그날 낸 지시 중 대장에 열린 것)"]
     out += [f"- {clip(text)}" for _, _, text in open_orders] or ["- 없음"]
     return "\n".join(out) + "\n"
 
 
-def build_draft(day: datetime.date, since: str, ledger, events, progress, decisions, owner: str, title: str = "") -> str:
+def build_draft(day: datetime.date, since: str, ledger, events, progress, decisions, owner: str, title: str = "", label: str = "") -> str:
     orders, open_orders = parse_ledger(ledger, day, owner)
     items = orders + parse_events(events, day, owner) + parse_progress_report(progress, day) + parse_decisions(decisions, day)
-    return render_draft([item for item in items if item[0] >= since], open_orders, day, owner, title or owner)
+    return render_draft([item for item in items if item[0] >= since], open_orders, day, owner, title or owner, label)
 
 
 def parse_day(text: str) -> datetime.date:
