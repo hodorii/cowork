@@ -20,8 +20,8 @@ def ledger_row(owner, target, ts, state="open", order="/x/20261211-0900-작업.m
 class DraftTest(unittest.TestCase):
     def test_ledger_only_pm_orders_of_the_day(self):
         lines = [
-            ledger_row("pm", "review-ncp-lead", epoch(9, 5)),
-            ledger_row("review-ncp-lead", "impl-a", epoch(9, 6)),
+            ledger_row("pm", "lead-a", epoch(9, 5)),
+            ledger_row("lead-a", "impl-a", epoch(9, 6)),
             ledger_row("pm", "old", epoch(9, 7, DAY - datetime.timedelta(days=3))),
         ]
         orders, open_orders = draft.parse_ledger(lines, DAY, "pm")
@@ -44,11 +44,11 @@ class DraftTest(unittest.TestCase):
         self.assertIn("사실 없음", draft.build_draft(DAY, "23:59", [], [], [], [], "pm"))
 
     def test_other_agent_name_selects_its_own_orders_and_done_events(self):
-        lines = [ledger_row("pm", "x", epoch(9, 5)), ledger_row("review-ncp-lead", "impl-a", epoch(9, 6))]
-        orders, _ = draft.parse_ledger(lines, DAY, "review-ncp-lead")
+        lines = [ledger_row("pm", "x", epoch(9, 5)), ledger_row("lead-a", "impl-a", epoch(9, 6))]
+        orders, _ = draft.parse_ledger(lines, DAY, "lead-a")
         self.assertEqual([o[:2] for o in orders], [("09:06", "지시")])
-        events = ["12-11 10:30:05 DONE[review-ncp-lead] id tgt 산출물 도착: /a/b.md", "12-11 10:31:05 DONE[pm] id tgt 산출물 도착: /a/c.md"]
-        self.assertEqual(len(draft.parse_events(events, DAY, "review-ncp-lead")), 1)
+        events = ["12-11 10:30:05 DONE[lead-a] id tgt 산출물 도착: /a/b.md", "12-11 10:31:05 DONE[pm] id tgt 산출물 도착: /a/c.md"]
+        self.assertEqual(len(draft.parse_events(events, DAY, "lead-a")), 1)
 
 
 if __name__ == "__main__":

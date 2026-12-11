@@ -125,13 +125,13 @@ class KnownOwnersTest(unittest.TestCase):
         import json
         with tempfile.TemporaryDirectory() as directory:
             watch = pathlib.Path(directory) / "w.json"
-            watch.write_text(json.dumps({"sources": [{"owner": "review-alert-day"}, {"label": "x"}]}), encoding="utf-8")
-            config = {"repo_root": pathlib.Path(directory), "event_watch_config": "w.json", "roles": {"pm": {}, "review-adv-lead": {}}}
+            watch.write_text(json.dumps({"sources": [{"owner": "watcher-c"}, {"label": "x"}]}), encoding="utf-8")
+            config = {"repo_root": pathlib.Path(directory), "event_watch_config": "w.json", "roles": {"pm": {}, "lead-b": {}}}
             owners = deliver.known_owners(config)
-            self.assertEqual(owners, {"pm", "review-adv-lead", "review-alert-day"})
+            self.assertEqual(owners, {"pm", "lead-b", "watcher-c"})
             pattern = deliver.exclude_pattern({"_other_owners": sorted(owners - {"pm"})})
             spool = {"pending": [], "delivered": [], "last_delivery": 0, "state_seen": {}}
-            deliver.merge_into_spool(spool, ["12-11 10:00:00 NEWMSG[review-alert-day] 경보 글"], 1.0, pattern)
+            deliver.merge_into_spool(spool, ["12-11 10:00:00 NEWMSG[watcher-c] 경보 글"], 1.0, pattern)
             self.assertEqual(spool["pending"], [])
             self.assertEqual(deliver.known_owners({"roles": {"pm": {}}, "event_watch_config": "없음.json", "repo_root": pathlib.Path(directory)}), {"pm"})
 
@@ -165,10 +165,10 @@ class StallAlertTest(unittest.TestCase):
             self.assertEqual(len(alerts), 1)
 
     def test_other_owners_external_events_are_excluded(self):
-        pattern = deliver.exclude_pattern({"exclude_regex": r"DISCORD\[대기\]", "_other_owners": ["review-adv-lead", "review-ncp-lead"]})
+        pattern = deliver.exclude_pattern({"exclude_regex": r"DISCORD\[대기\]", "_other_owners": ["lead-b", "lead-a"]})
         spool = {"pending": [], "delivered": [], "last_delivery": 0, "state_seen": {}}
-        lines = ["12-11 10:00:00 NEWCOMMENT[review-adv-lead] #262 글", "12-11 10:00:01 NEWMSG[#채널] 주인 없는 글", "12-11 10:00:02 NEWMSG[pm] #DM 글",
-                 "12-11 10:00:03 NEWREPORT[review-ncp-lead] 포럼 보고", "12-11 10:00:04 NEWMSG[review-ncp-lead] 글"]
+        lines = ["12-11 10:00:00 NEWCOMMENT[lead-b] #12 글", "12-11 10:00:01 NEWMSG[#채널] 주인 없는 글", "12-11 10:00:02 NEWMSG[pm] #DM 글",
+                 "12-11 10:00:03 NEWREPORT[lead-a] 포럼 보고", "12-11 10:00:04 NEWMSG[lead-a] 글"]
         deliver.merge_into_spool(spool, lines, 1.0, pattern)
         self.assertEqual(spool["pending"], lines[1:3])
         for kind in ("NEWREPORT", "NEWMSG", "NEWCOMMENT"):

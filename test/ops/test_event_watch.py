@@ -10,7 +10,7 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "ops"))
 import event_watch as watch  # noqa: E402
 
-COMMENT_SOURCE = {"type": "github_issue_comments", "label": "#262", "repo": "o/r", "issue": 262, "workdir": "~"}
+COMMENT_SOURCE = {"type": "github_issue_comments", "label": "#12", "repo": "o/r", "issue": 12, "workdir": "~"}
 CHANNEL_SOURCE = {"type": "discord_channel", "label": "#채널", "channel_id": "9"}
 
 
@@ -83,19 +83,19 @@ class StateFileTest(unittest.TestCase):
 class OwnerRoutingTest(unittest.TestCase):
     def test_owner_becomes_event_tag_and_label_moves_into_text(self):
         emitted = []
-        source = {**CHANNEL_SOURCE, "owner": "review-ncp-lead"}
+        source = {**CHANNEL_SOURCE, "owner": "lead-a"}
         with mock.patch.object(watch, "fetch_channel_messages", return_value=[message(2)]):
             watch.poll_source(source, {watch.source_key(source): 1}, lambda *a: emitted.append(a), lambda: None)
-        self.assertEqual(emitted[0][:2], ("NEWMSG", "review-ncp-lead"))
+        self.assertEqual(emitted[0][:2], ("NEWMSG", "lead-a"))
         self.assertTrue(emitted[0][2].startswith("#채널 "))
 
     def test_intake_owner_line_carries_handoff_owner(self):
         emitted = []
-        source = {**CHANNEL_SOURCE, "owner": "intake", "handoff_owner": "review-ncp-lead"}
+        source = {**CHANNEL_SOURCE, "owner": "intake", "handoff_owner": "lead-a"}
         with mock.patch.object(watch, "fetch_channel_messages", return_value=[message(2)]):
             watch.poll_source(source, {watch.source_key(source): 1}, lambda *a: emitted.append(a), lambda: None)
         self.assertEqual(emitted[0][1], "intake")
-        self.assertTrue(emitted[0][2].startswith("#채널 (넘길 곳 review-ncp-lead) "))
+        self.assertTrue(emitted[0][2].startswith("#채널 (넘길 곳 lead-a) "))
 
 
 class ReportFilesTest(unittest.TestCase):
@@ -103,7 +103,7 @@ class ReportFilesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             folder = pathlib.Path(directory)
             (folder / "a-접수보고.md").write_text("고객 원문 같은 본문 NOSECRET", encoding="utf-8")
-            source = {"type": "report_files", "label": "포럼", "dir": directory, "glob": "*-접수보고*.md", "owner": "intake", "handoff_owner": "review-ncp-lead"}
+            source = {"type": "report_files", "label": "포럼", "dir": directory, "glob": "*-접수보고*.md", "owner": "intake", "handoff_owner": "lead-a"}
             state, emitted = {}, []
             self.assertIn("기준선 1", watch.poll_source(source, state, lambda *a: emitted.append(a), lambda: None))
             (folder / "b-접수보고.md").write_text("본문 NOSECRET", encoding="utf-8")
@@ -111,7 +111,7 @@ class ReportFilesTest(unittest.TestCase):
             self.assertIn("새 1건", watch.poll_source(source, state, lambda *a: emitted.append(a), lambda: None))
             self.assertEqual(len(emitted), 1)
             self.assertEqual(emitted[0][:2], ("NEWREPORT", "intake"))
-            self.assertIn("(넘길 곳 review-ncp-lead) b-접수보고.md", emitted[0][2])
+            self.assertIn("(넘길 곳 lead-a) b-접수보고.md", emitted[0][2])
             self.assertNotIn("NOSECRET", emitted[0][2])
 
 
@@ -160,9 +160,9 @@ class FailureIsolationTest(unittest.TestCase):
                 for _ in range(3):
                     statuses = watch.poll_all(config, state, streaks, False, path)
             events = (pathlib.Path(directory) / "events.log").read_text(encoding="utf-8").splitlines()
-            self.assertEqual(sum("WATCHFAIL[#262]" in line for line in events), 1)
+            self.assertEqual(sum("WATCHFAIL[#12]" in line for line in events), 1)
             self.assertEqual(sum("NEWMSG" in line for line in events), 1)
-            self.assertIn("조회 실패", statuses["#262"])
+            self.assertIn("조회 실패", statuses["#12"])
             self.assertEqual(json.loads(path.read_text())[watch.source_key(CHANNEL_SOURCE)], 2)
 
 
