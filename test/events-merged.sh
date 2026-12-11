@@ -65,4 +65,11 @@ new_sandbox; export COWORK_WATCH_PATTERN='bash'  # 시험 셸이 존재 → 살�
 timeout 3 "$EV" pm --next >/dev/null; check "감시 살아 있으면 대기" 124 $?
 export COWORK_WATCH_PATTERN='zzz-no-such-proc-zzz'
 out="$(timeout 5 "$EV" pm --next)"; check "감시 죽으면 WATCHDOWN 내고 끝" 1 "$(grep -c WATCHDOWN <<< "$out")"
+# --once 는 쌓인 것을 한 번 내고 기다리지 않고 끝난다
+echo "11-24 11:00:00 BLOCKED once-test 승인 대기" >> "$COWORK_STATE_DIR/events.log"
+out="$(timeout 5 "$EV" pm-once --merged --once)"; check "--once 는 기다리지 않고 끝난다" 0 $?
+out="$(timeout 5 "$EV" pm --merged --once)"
+check "--once 가 쌓인 사건을 낸다" 1 "$(grep -c 'once-test' <<< "$out")"
+out="$(timeout 5 "$EV" pm --merged --once)"; check "--once 두 번째는 비어 있다" 0 "$(grep -c 'once-test' <<< "$out")"
+
 finish
