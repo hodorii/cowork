@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """외부 감시 통합: 설정의 소스(이슈 댓글·디스코드 채널)의 새 항목을 cowork 사건 파일(events.log)에 한 줄씩 적는다.
 
-소스마다 owner(책임 총괄)를 두면 사건 줄이 `KIND[<owner>] <라벨> 본문` 이 되어 그 총괄의 agent-events 필터(`\[<owner>\]`)와 배달기가 받는다.
+소스마다 owner(책임 총괄)를 두면 사건 줄이 `KIND[<owner>] <라벨> 본문` 이 되어 그 총괄의 agent-events 필터(`\\[<owner>\\]`)와 배달기가 받는다.
 owner 가 없으면 `KIND[<라벨>] 본문`. 소스에는 reason·added·close_when 을 적어 인계 때 점검한다. `"enabled": false` 는 건너뛴다(권한·확정 대기 중인 것).
 
 감시받는 에이전트는 `agent-events <이름> --merged` 하나만 걸면 된다. 소스 설정: 운영 설정의 event_watch_config.
